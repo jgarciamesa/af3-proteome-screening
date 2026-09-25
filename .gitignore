@@ -1,0 +1,9 @@
+.reference/
+__pycache__/
+af3.bin
+commands.sh
+fasta2af3.py
+lengths
+log
+proteome_data/
+uniprotkb_proteome_UP000005640_AND_revi_2026_09_02.fasta
