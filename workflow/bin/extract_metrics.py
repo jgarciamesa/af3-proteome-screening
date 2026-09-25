@@ -29,6 +29,18 @@ def main():
         "name\tmodel\tchain_i\tchain_j\tpae\tstatus\n"
         f"{args.name}\t0\tNA\tNA\tNA\tskipped\n"
     )
+    metric_files = {
+        "ptm": "name\tmodel\tptm\tstatus\n",
+        "iptm": "name\tmodel\tiptm\tstatus\n",
+        "chain_iptm": "name\tmodel\tchain_i\tchain_j\tchain_iptm\tstatus\n",
+        "chain_pair_iptm": "name\tmodel\tchain_i\tchain_j\tchain_pair_iptm\tstatus\n",
+        "chain_pair_pae_min": "name\tmodel\tchain_i\tchain_j\tpae_min\tstatus\n",
+    }
+    for suffix, header in metric_files.items():
+        value_cols = "\t".join(["NA"] * (len(header.rstrip("\n").split("\t")) - 3))
+        Path(f"{args.name}_{suffix}.tsv").write_text(
+            header + f"{args.name}\t0\t{value_cols}\tskipped\n"
+        )
     Path(f"{args.name}_extract_metrics_note.txt").write_text(
         "Skipped nf-core extract_metrics.py for AlphaFold3 CIF outputs. "
         "Use summaries/m029_af3_scores_*.tsv for confidence metrics.\n"
