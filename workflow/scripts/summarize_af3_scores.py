@@ -44,7 +44,12 @@ def as_cell(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results", required=True, help="nf-core/proteinfold output directory")
+    parser.add_argument(
+        "--results",
+        required=True,
+        nargs="+",
+        help="One or more directories to search for AlphaFold3 output JSON files",
+    )
     parser.add_argument("--manifest", required=True, help="Manifest written by make_af3_pair_fastas.py")
     parser.add_argument("--out", required=True, help="Output TSV summary")
     args = parser.parse_args()
@@ -55,17 +60,37 @@ def main():
         for row in reader:
             manifest[row["id"]] = row
 
-    confidence_files = sorted(Path(args.results).rglob("*confidence*.json"))
-    if not confidence_files:
-        confidence_files = sorted(Path(args.results).rglob("*summary_confidences*.json"))
+    candidates = []
+    for root in args.results:
+        root_path = Path(root)
+        if not root_path.exists():
+            continue
+        candidates.extend(root_path.rglob("*summary_confidences*.json"))
+        candidates.extend(root_path.rglob("*confidences*.json"))
+        candidates.extend(root_path.rglob("*_data.json"))
+
+    by_sample = {}
+    for path in sorted(set(candidates)):
+        path_text = str(path)
+        sample_id = next((sample for sample in manifest if sample.lower() in path_text.lower()), "")
+        if not sample_id:
+            continue
+        priority = 0
+        if "summary_confidences" in path.name:
+            priority = 3
+        elif "confidences" in path.name:
+            priority = 2
+        elif path.name.endswith("_data.json"):
+            priority = 1
+        if sample_id not in by_sample or priority > by_sample[sample_id][0]:
+            by_sample[sample_id] = (priority, path)
 
     rows = []
-    for confidence_file in confidence_files:
+    for sample_id, (_, confidence_file) in sorted(by_sample.items()):
         try:
             record = json.loads(confidence_file.read_text())
         except json.JSONDecodeError:
             continue
-        sample_id = next((sample for sample in manifest if sample in str(confidence_file)), "")
         row = {
             "id": sample_id,
             "human_id": manifest.get(sample_id, {}).get("human_id", ""),

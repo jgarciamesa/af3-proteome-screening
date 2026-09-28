@@ -119,6 +119,6 @@ if [[ "$nf_status" -ne 0 ]]; then
 fi
 
 python3 workflow/scripts/summarize_af3_scores.py \
-    --results results/proteinfold_af3_full \
+    --results results/proteinfold_af3_full work \
     --manifest workflow/manifests/m029_pairs_full.tsv \
     --out summaries/m029_af3_scores_full.tsv

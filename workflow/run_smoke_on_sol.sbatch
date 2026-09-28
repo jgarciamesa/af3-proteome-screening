@@ -120,6 +120,6 @@ if [[ "$nf_status" -ne 0 ]]; then
 fi
 
 python3 workflow/scripts/summarize_af3_scores.py \
-    --results results/proteinfold_af3_smoke \
+    --results results/proteinfold_af3_smoke work \
     --manifest workflow/manifests/m029_pairs_smoke.tsv \
     --out summaries/m029_af3_scores_smoke.tsv

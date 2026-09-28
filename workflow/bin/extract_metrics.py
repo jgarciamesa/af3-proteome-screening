@@ -21,7 +21,8 @@ def main():
     parser.add_argument("--structs", nargs="*", default=[])
     args = parser.parse_args()
 
-    Path(f"{args.name}_msa.tsv").write_text("name\tstatus\n" f"{args.name}\tskipped\n")
+    # generate_report.py expects the MSA TSV to contain whitespace-separated ints.
+    Path(f"{args.name}_msa.tsv").write_text("0\n")
     Path(f"{args.name}_plddt.tsv").write_text(
         "name\tmodel\tmean_plddt\tstatus\n" f"{args.name}\tNA\tNA\tskipped\n"
     )

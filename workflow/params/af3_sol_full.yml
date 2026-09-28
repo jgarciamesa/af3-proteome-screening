@@ -4,6 +4,11 @@ mode: "alphafold3"
 use_gpu: true
 skip_foldseek: true
 skip_multiqc: true
+# generate_report.py cannot parse the MSA placeholder written by our
+# extract_metrics.py shim (it expects an integer matrix), and we already
+# pull confidence scores from the raw *confidences*.json in
+# workflow/scripts/summarize_af3_scores.py. Skip the visual reports.
+skip_visualisation: true
 alphafold3_db: "/data/alphafold/alphafold3/db_20250131"
 alphafold3_params_path: "/scratch/jgarc111/alphafold3/models/af3.bin"
 alphafold3_small_bfd_path: "/data/alphafold/alphafold3/db_20250131/bfd-first_non_consensus_sequences.fasta"
