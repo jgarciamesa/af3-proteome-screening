@@ -32,24 +32,17 @@ data-pipeline results for every pair.
    - Keep one seed per pair.
 
 5. Summarize outputs.
-   - Reuse the existing `workflow/scripts/summarize_af3_scores.py` where possible.
-   - Keep the nf-core workflow as the known-good baseline until this split workflow
-     has passed smoke validation.
+   - Use `workflow/scripts/summarize_af3_scores.py`.
+   - Write one score row per M029-human pair.
 
 ## Validation Plan
 
 1. Run a 10-pair smoke test.
 2. Confirm the trace has separate CPU data-pipeline tasks and GPU inference tasks.
 3. Confirm M029 data pipeline appears once.
-4. Compare at least one split-run pair against the known-good nf-core output:
+4. Confirm score extraction for:
    - `iptm`
    - `ptm`
    - `ranking_score`
    - model completion
 5. Scale to 50 pairs before launching proteome-wide chunks.
-
-## Important Caveat
-
-This workflow relies on AlphaFold3's documented support for precomputed input
-JSONs. It should be treated as a new workflow that needs smoke-test validation,
-not as a drop-in replacement for the already working nf-core path.

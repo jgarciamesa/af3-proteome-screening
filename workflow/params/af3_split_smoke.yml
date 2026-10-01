@@ -1,5 +1,5 @@
-manifest: workflow/manifests/m029_pairs_true_split_smoke.tsv
-outdir: results/af3_true_split_smoke
+manifest: workflow/manifests/m029_pairs_split_smoke.tsv
+outdir: results/af3_split_smoke
 seed: 11
 af3_script: /app/alphafold/run_alphafold.py
 af3_model_dir: /scratch/jgarc111/alphafold3/models

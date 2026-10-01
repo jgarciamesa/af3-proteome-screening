@@ -5,8 +5,8 @@
 #SBATCH -q public
 #SBATCH --time=0-03:50:00
 #SBATCH --mem=8G
-#SBATCH -o logs/af3_true_split_smoke.%j.out
-#SBATCH -e logs/af3_true_split_smoke.%j.err
+#SBATCH -o logs/af3_split_smoke.%j.out
+#SBATCH -e logs/af3_split_smoke.%j.err
 #SBATCH --export=NONE
 
 set -euo pipefail
@@ -39,20 +39,20 @@ nextflow -version
 python3 workflow/af3_split/make_inputs.py \
     --viral-fasta M029.fasta \
     --human-json-dir proteome_data \
-    --outdir workflow/input_jsons/true_split_smoke \
-    --manifest workflow/manifests/m029_pairs_true_split_smoke.tsv \
+    --outdir workflow/input_jsons/split_smoke \
+    --manifest workflow/manifests/m029_pairs_split_smoke.tsv \
     --limit 10 \
     --seed 11
 
 set +e
 nextflow run workflow/af3_split/main.nf \
     -profile apptainer \
-    -c workflow/conf/sol_true_split.config \
-    -params-file workflow/params/af3_true_split_smoke.yml \
-    -work-dir work_true_split_smoke \
-    -with-report results/af3_true_split_smoke/nextflow_report.html \
-    -with-timeline results/af3_true_split_smoke/nextflow_timeline.html \
-    -with-trace results/af3_true_split_smoke/nextflow_trace.txt \
+    -c workflow/conf/sol_split.config \
+    -params-file workflow/params/af3_split_smoke.yml \
+    -work-dir work_split_smoke \
+    -with-report results/af3_split_smoke/nextflow_report.html \
+    -with-timeline results/af3_split_smoke/nextflow_timeline.html \
+    -with-trace results/af3_split_smoke/nextflow_trace.txt \
     -resume
 nf_status=$?
 set -e
@@ -60,7 +60,7 @@ set -e
 if [[ "$nf_status" -ne 0 ]]; then
     echo "Nextflow failed with exit status $nf_status"
     echo "Recent failed task stderr/stdout:"
-    find work_true_split_smoke -path '*/.exitcode' -type f -print0 \
+    find work_split_smoke -path '*/.exitcode' -type f -print0 \
         | xargs -0 grep -l -E '^(1|2|126|127|137|139)$' \
         | tail -5 \
         | while read -r exitcode_file; do
@@ -76,6 +76,6 @@ if [[ "$nf_status" -ne 0 ]]; then
 fi
 
 python3 workflow/scripts/summarize_af3_scores.py \
-    --results results/af3_true_split_smoke work_true_split_smoke \
-    --manifest workflow/manifests/m029_pairs_true_split_smoke.tsv \
-    --out summaries/m029_af3_scores_true_split_smoke.tsv
+    --results results/af3_split_smoke work_split_smoke \
+    --manifest workflow/manifests/m029_pairs_split_smoke.tsv \
+    --out summaries/m029_af3_scores_split_smoke.tsv

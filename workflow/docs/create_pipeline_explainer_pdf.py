@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a PDF explainer for the M029 AlphaFold3 true-split workflow."""
+"""Create a PDF explainer for the M029 AlphaFold3 split workflow."""
 
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from reportlab.platypus import (
 )
 
 
-OUT = Path("workflow/docs/m029_af3_true_split_pipeline_explainer.pdf")
+OUT = Path("workflow/docs/m029_af3_split_pipeline_explainer.pdf")
 
 
 def make_styles():
@@ -147,7 +147,7 @@ def header_footer(canvas, doc):
     canvas.saveState()
     canvas.setFont("Helvetica", 8)
     canvas.setFillColor(colors.HexColor("#64748b"))
-    canvas.drawString(0.72 * inch, 0.45 * inch, "M029 AlphaFold3 true-split workflow")
+    canvas.drawString(0.72 * inch, 0.45 * inch, "M029 AlphaFold3 split workflow")
     canvas.drawRightString(7.78 * inch, 0.45 * inch, f"Page {doc.page}")
     canvas.restoreState()
 
@@ -157,7 +157,7 @@ def build_story():
 
     # Page 1
     story += [
-        p("M029 AlphaFold3 True-Split Workflow", "Title"),
+        p("M029 AlphaFold3 Split Workflow", "Title"),
         p(
             "A technical and scientific guide to screening M029 against the human proteome on ASU Sol",
             "Subtitle",
@@ -171,12 +171,11 @@ def build_story():
             "confidence, and the paths to the AF3 confidence JSON files.",
         ),
         p(
-            "The original nf-core/proteinfold path proved that the ASU Sol AlphaFold3 container, "
-            "database paths, model weights, and summary extraction could work. However, the "
-            "nf-core AF3 mode ran database search and GPU inference inside one process, which "
-            "recomputed M029 for every human protein. The custom true-split workflow fixes that "
-            "by running the AF3 data pipeline once per unique chain and running GPU inference "
-            "only after precomputed chain data have been merged into pair JSONs.",
+            "The maintained workflow runs the AF3 data pipeline once per unique chain and "
+            "runs GPU inference only after precomputed chain data have been merged into pair "
+            "JSONs. This is the central performance strategy: M029 is prepared once, each "
+            "human chain is prepared once, and each M029-human pair gets a short GPU "
+            "inference task.",
         ),
         p("Pipeline At A Glance", "H1"),
         table(
@@ -232,7 +231,7 @@ def build_story():
             "the human proteome. Each contains one protein sequence."
         ),
         bullet(
-            "<b>workflow/manifests/*true_split*.tsv</b>: a table connecting each pair ID to "
+            "<b>workflow/manifests/*split*.tsv</b>: a table connecting each pair ID to "
             "the M029 monomer JSON and one human monomer JSON."
         ),
         p("Pair Naming", "H2"),
@@ -287,7 +286,7 @@ def build_story():
         ),
         p("Why This Is The Bottleneck", "H2"),
         p(
-            "On the 50-sample true-split smoke runs, the data pipeline dominated runtime. One "
+            "On the 50-sample split smoke runs, the data pipeline dominated runtime. One "
             "representative 4-core CPU configuration averaged about 18 minutes per chain. The "
             "2-core test improved CPU efficiency but increased average data-pipeline runtime "
             "to about 26 minutes and exhausted the 16 GB memory request. The selected setting "
@@ -322,9 +321,9 @@ def build_story():
     story += [
         p("Stage 2: Reusing M029 And Building Pair JSONs", "H1"),
         p(
-            "The key optimization is avoiding repeated M029 data-pipeline work. In the original "
-            "combined AF3 run, each M029-human pair paid for both M029 and the human chain. In "
-            "the true-split workflow, M029 is a unique input to <b>AF3_DATA_PIPELINE</b>, so "
+            "The key optimization is avoiding repeated M029 data-pipeline work. In a combined "
+            "data-pipeline-plus-inference run, each M029-human pair would pay for both M029 and the human chain. In "
+            "the split workflow, M029 is a unique input to <b>AF3_DATA_PIPELINE</b>, so "
             "Nextflow computes it once. Its resulting data JSON is then combined with every "
             "human data JSON.",
         ),
@@ -430,32 +429,32 @@ def build_story():
                 ["Step", "Generated files", "Purpose"],
                 [
                     "Input generation",
-                    "workflow/input_jsons/true_split_*/monomers/m029.json; workflow/input_jsons/true_split_*/monomers/humans/*.json; workflow/manifests/m029_pairs_true_split_*.tsv",
+                    "workflow/input_jsons/split_*/monomers/m029.json; workflow/input_jsons/split_*/monomers/humans/*.json; workflow/manifests/m029_pairs_split_*.tsv",
                     "Create single-chain AF3 JSON inputs and a manifest linking each M029-human pair to its component monomers.",
                 ],
                 [
                     "AF3_DATA_PIPELINE",
-                    "results/af3_true_split_*/precomputed/<chain_id>/<chain_id>_data.json",
+                    "results/af3_split_*/precomputed/<chain_id>/<chain_id>_data.json",
                     "Store chain-level AF3 data-pipeline outputs: sequence, MSAs, templates, and related precomputed fields.",
                 ],
                 [
                     "MAKE_PAIR_JSON",
-                    "results/af3_true_split_*/pair_jsons/<pair_id>.json",
+                    "results/af3_split_*/pair_jsons/<pair_id>.json",
                     "Create two-chain AF3 inputs that reuse M029 and human precomputed features.",
                 ],
                 [
                     "AF3_INFERENCE",
-                    "results/af3_true_split_*/predictions/<pair_id>/*",
+                    "results/af3_split_*/predictions/<pair_id>/*",
                     "Write AF3 structure predictions, confidence JSONs, ranking scores, and model files for each pair.",
                 ],
                 [
                     "Summary extraction",
-                    "summaries/m029_af3_scores_true_split_*.tsv",
+                    "summaries/m029_af3_scores_split_*.tsv",
                     "Collect one row per pair with ipTM, pTM, ranking_score, chain-level scores, and confidence JSON path.",
                 ],
                 [
                     "Nextflow provenance",
-                    "results/af3_true_split_*/nextflow_trace.txt; nextflow_report.html; nextflow_timeline.html; work_true_split_*/*/*/.command.*",
+                    "results/af3_split_*/nextflow_trace.txt; nextflow_report.html; nextflow_timeline.html; work_split_*/*/*/.command.*",
                     "Record runtimes, Slurm job IDs, resource use, command scripts, stdout/stderr, and resume metadata.",
                 ],
             ],
@@ -464,7 +463,7 @@ def build_story():
         ),
         p("Most Useful Files For Analysis", "H2"),
         bullet(
-            "<b>summaries/m029_af3_scores_true_split_*.tsv</b> is the primary screening table. "
+            "<b>summaries/m029_af3_scores_split_*.tsv</b> is the primary screening table. "
             "It is the file to rank by ipTM, pTM, and ranking score."
         ),
         bullet(
@@ -564,10 +563,10 @@ def build_story():
         ),
         p("Validation Checks", "H2"),
         code(
-            "column -t -s $'\\t' results/af3_true_split_smoke/nextflow_trace.txt | less -S\n"
+            "column -t -s $'\\t' results/af3_split_smoke/nextflow_trace.txt | less -S\n"
             "awk -F '\\t' 'NR>1 {split($4,a,\" \\\\\\\\(\"); count[a[1]]++} END {for (p in count) print p, count[p]}' \\\n"
-            "  results/af3_true_split_smoke/nextflow_trace.txt | sort\n"
-            "wc -l summaries/m029_af3_scores_true_split_smoke.tsv\n"
+            "  results/af3_split_smoke/nextflow_trace.txt | sort\n"
+            "wc -l summaries/m029_af3_scores_split_smoke.tsv\n"
             "seff <child_job_id>"
         ),
         p("Scaling Strategy", "H2"),
@@ -602,9 +601,9 @@ def build_story():
             "workflow/af3_split/main.nf\n"
             "workflow/af3_split/make_inputs.py\n"
             "workflow/af3_split/merge_precomputed_json.py\n"
-            "workflow/conf/sol_true_split.config\n"
-            "workflow/run_smoke_true_split_on_sol.sbatch\n"
-            "workflow/run_full_true_split_on_sol.sbatch\n"
+            "workflow/conf/sol_split.config\n"
+            "workflow/run_smoke_split_on_sol.sbatch\n"
+            "workflow/run_full_split_on_sol.sbatch\n"
             "workflow/scripts/summarize_af3_scores.py"
         ),
         p("References", "H2"),
@@ -616,11 +615,6 @@ def build_story():
         p(
             "AlphaFold3 GitHub documentation: input/output and performance notes, "
             "https://github.com/google-deepmind/alphafold3",
-            "Small",
-        ),
-        p(
-            "nf-core/proteinfold documentation, version 2.0.0, "
-            "https://nf-co.re/proteinfold/2.0.0/",
             "Small",
         ),
         p(
@@ -644,7 +638,7 @@ def main():
         leftMargin=0.7 * inch,
         topMargin=0.65 * inch,
         bottomMargin=0.7 * inch,
-        title="M029 AlphaFold3 True-Split Workflow Explainer",
+        title="M029 AlphaFold3 Split Workflow Explainer",
         author="Codex",
     )
     doc.build(build_story(), onFirstPage=header_footer, onLaterPages=header_footer)

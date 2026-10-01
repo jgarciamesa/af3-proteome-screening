@@ -3,7 +3,7 @@
 nextflow.enable.dsl = 2
 
 params.manifest = null
-params.outdir = 'results/af3_true_split'
+params.outdir = 'results/af3_split'
 params.seed = 11
 params.af3_script = '/app/alphafold/run_alphafold.py'
 params.af3_model_dir = '/scratch/jgarc111/alphafold3/models'

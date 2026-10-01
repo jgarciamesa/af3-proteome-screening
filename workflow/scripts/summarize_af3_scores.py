@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect AlphaFold3 confidence scores from nf-core/proteinfold outputs."""
+"""Collect AlphaFold3 confidence scores from split workflow outputs."""
 
 import argparse
 import csv
