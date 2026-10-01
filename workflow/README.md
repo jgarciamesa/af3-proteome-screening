@@ -73,6 +73,65 @@ Expected summary:
 
 - `summaries/m029_af3_scores_full.tsv`
 
+## Dev Split CPU/GPU Workflow
+
+`nf-core/proteinfold` 2.0.0 runs AlphaFold3 as a single process. The dev branch
+documents AlphaFold3 as split into a CPU data-pipeline step and a GPU inference
+step. To test that path without disturbing the working 2.0.0 scripts:
+
+```bash
+sbatch workflow/run_smoke_dev_split_on_sol.sbatch
+```
+
+If the smoke test succeeds:
+
+```bash
+sbatch workflow/run_full_dev_split_on_sol.sbatch
+```
+
+These scripts use `nf-core/proteinfold -r master`, write to
+`results/proteinfold_af3_dev_split_*`, use separate work directories
+`work_dev_split_*`, and summarize scores to
+`summaries/m029_af3_scores_dev_split_*.tsv`.
+
+The completed smoke test showed that the dev branch still ran AlphaFold3 data
+pipeline and inference inside one `RUN_ALPHAFOLD3` task for this setup, so it did
+not avoid recomputing M029 for every pair.
+
+## Experimental True Split Workflow
+
+The direct-AF3 workflow in `workflow/af3_split/main.nf` is an experimental path
+for the optimization we actually want:
+
+1. `AF3_DATA_PIPELINE` runs `run_alphafold.py --run_inference=false` on CPU.
+2. M029 is precomputed once, and each human protein is precomputed once.
+3. `MAKE_PAIR_JSON` combines precomputed M029 and human chain data into pair JSONs.
+4. `AF3_INFERENCE` runs `run_alphafold.py --run_data_pipeline=false` on one A100.
+
+The true-split Sol config requests 4 CPU cores and 24 GB for
+`AF3_DATA_PIPELINE`. A 2-core/16 GB smoke test improved CPU efficiency but slowed
+the data-pipeline tasks and reached the full memory request, so 4 cores/24 GB is
+the better full-screen setting. GPU inference requests 4 CPU cores, 24 GB, and
+one A100 because Sol GPU jobs need at least 24 GB of requested memory, while the
+smoke run showed each inference task needed about one minute and little host CPU.
+
+Smoke test on Sol:
+
+```bash
+sbatch workflow/run_smoke_true_split_on_sol.sbatch
+```
+
+Inspect whether the split worked:
+
+```bash
+column -t -s $'\t' results/af3_true_split_smoke/nextflow_trace.txt | less -S
+grep -R "Processing chain A took" work_true_split_smoke/*/*/.command.out | wc -l
+```
+
+For a 10-pair smoke test, M029 should have one CPU data-pipeline task, not one
+repeated task per pair. Treat this workflow as validation-stage until its scores
+are compared against the known-good nf-core run.
+
 ## Manual Nextflow Command
 
 The smoke launcher runs this core command after generating the samplesheet:

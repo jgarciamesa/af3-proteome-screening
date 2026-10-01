@@ -1,4 +1,5 @@
 .reference/
+.DS_Store
 __pycache__/
 af3.bin
 commands.sh
