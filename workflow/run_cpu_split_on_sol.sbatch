@@ -1,0 +1,108 @@
+#!/bin/bash
+#SBATCH -N 1
+#SBATCH -c 2
+#SBATCH -p htc
+#SBATCH -q public
+#SBATCH --time=0-03:50:00
+#SBATCH --mem=8G
+#SBATCH -o logs/af3_split_cpu.%j.out
+#SBATCH -e logs/af3_split_cpu.%j.err
+#SBATCH --export=ALL
+
+set -euo pipefail
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --human-fasta)
+            HUMAN_FASTA="$2"
+            shift 2
+            ;;
+        --human-json-dir)
+            HUMAN_JSON_DIR="$2"
+            shift 2
+            ;;
+        --run-size)
+            RUN_SIZE="$2"
+            shift 2
+            ;;
+        --limit)
+            LIMIT="$2"
+            shift 2
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+cd "${SLURM_SUBMIT_DIR}"
+mkdir -p logs workflow/input_jsons workflow/manifests results summaries
+
+module load mamba/latest || true
+module load apptainer || true
+module load squashfs-4.6.1-gcc-11.2.0 || true
+module load openjdk-17.0.3_7-gcc-12.1.0 || true
+
+export NXF_VER="${NXF_VER:-25.10.3}"
+export NXF_OPTS="${NXF_OPTS:--Xms1g -Xmx4g}"
+export NXF_SINGULARITY_CACHEDIR="${NXF_SINGULARITY_CACHEDIR:-/scratch/$USER/apptainer_cache}"
+export NXF_APPTAINER_CACHEDIR="${NXF_APPTAINER_CACHEDIR:-/scratch/$USER/apptainer_cache}"
+mkdir -p "$NXF_SINGULARITY_CACHEDIR" "$NXF_APPTAINER_CACHEDIR" workflow/bin
+
+if [[ ! -x workflow/bin/nextflow ]]; then
+    curl -fsSL https://get.nextflow.io -o workflow/bin/nextflow
+    chmod +x workflow/bin/nextflow
+fi
+
+chmod +x workflow/af3_split/*.py
+export PATH="$PWD/workflow/bin:$PATH"
+hash -r
+nextflow -version
+
+RUN_SIZE="${RUN_SIZE:-smoke}"
+LIMIT="${LIMIT:-50}"
+
+if [[ -n "${HUMAN_FASTA:-}" ]]; then
+    human_input_args=(--human-fasta "$HUMAN_FASTA")
+else
+    human_input_args=(--human-json-dir "${HUMAN_JSON_DIR:-proteome_data}")
+fi
+
+if [[ "$RUN_SIZE" == "full" ]]; then
+    input_dir="workflow/input_jsons/split_full"
+    manifest="workflow/manifests/m029_pairs_split_full.tsv"
+    params="workflow/params/af3_split_cpu_full.yml"
+    work_dir="work_split_cpu_full"
+    outdir="results/af3_split_full"
+    limit_args=()
+else
+    input_dir="workflow/input_jsons/split_smoke"
+    manifest="workflow/manifests/m029_pairs_split_smoke.tsv"
+    params="workflow/params/af3_split_cpu_smoke.yml"
+    work_dir="work_split_cpu_smoke"
+    outdir="results/af3_split_smoke"
+    limit_args=(--limit "$LIMIT")
+fi
+
+python3 workflow/af3_split/make_inputs.py \
+    --viral-fasta M029.fasta \
+    "${human_input_args[@]}" \
+    --outdir "$input_dir" \
+    --manifest "$manifest" \
+    "${limit_args[@]}" \
+    --seed 11
+
+nextflow run workflow/af3_split/main.nf \
+    -profile apptainer \
+    -c workflow/conf/sol_split_cpu.config \
+    -params-file "$params" \
+    -work-dir "$work_dir" \
+    -with-report "$outdir/nextflow_cpu_report.html" \
+    -with-timeline "$outdir/nextflow_cpu_timeline.html" \
+    -with-trace "$outdir/nextflow_cpu_trace.txt" \
+    -resume
+
+echo "CPU stage complete."
+echo "Precomputed data: $outdir/precomputed"
+echo "Pair manifest: $manifest"

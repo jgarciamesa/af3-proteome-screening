@@ -1,6 +1,9 @@
 manifest: workflow/manifests/m029_pairs_split_smoke.tsv
 outdir: results/af3_split_smoke
 seed: 11
+stage: all
+publish_pair_jsons: true
+archive_predictions: false
 af3_script: /app/alphafold/run_alphafold.py
 af3_model_dir: /scratch/jgarc111/alphafold3/models
 af3_db_dir: /data/alphafold/alphafold3/db_20250131
