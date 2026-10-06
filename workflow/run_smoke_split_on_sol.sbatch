@@ -7,7 +7,7 @@
 #SBATCH --mem=8G
 #SBATCH -o logs/af3_split_smoke.%j.out
 #SBATCH -e logs/af3_split_smoke.%j.err
-#SBATCH --export=NONE
+#SBATCH --export=ALL
 
 set -euo pipefail
 
@@ -36,9 +36,15 @@ export PATH="$PWD/workflow/bin:$PATH"
 hash -r
 nextflow -version
 
+if [[ -n "${HUMAN_FASTA:-}" ]]; then
+    human_input_args=(--human-fasta "$HUMAN_FASTA")
+else
+    human_input_args=(--human-json-dir "${HUMAN_JSON_DIR:-proteome_data}")
+fi
+
 python3 workflow/af3_split/make_inputs.py \
     --viral-fasta M029.fasta \
-    --human-json-dir proteome_data \
+    "${human_input_args[@]}" \
     --outdir workflow/input_jsons/split_smoke \
     --manifest workflow/manifests/m029_pairs_split_smoke.tsv \
     --limit 10 \

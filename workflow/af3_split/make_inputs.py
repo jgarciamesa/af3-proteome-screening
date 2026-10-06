@@ -31,6 +31,28 @@ def read_single_fasta(path):
     return sanitize(header), "".join(seq)
 
 
+def read_multi_fasta(path):
+    header = None
+    seq = []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(">"):
+            if header is not None:
+                sequence = "".join(seq)
+                if sequence:
+                    yield sanitize(header), sequence
+            header = line[1:].split()[0]
+            seq = []
+        else:
+            seq.append(re.sub(r"[^A-Za-z]", "", line).upper())
+    if header is not None:
+        sequence = "".join(seq)
+        if sequence:
+            yield sanitize(header), sequence
+
+
 def protein_from_af3_json(path):
     record = json.loads(Path(path).read_text())
     proteins = [entry["protein"] for entry in record.get("sequences", []) if "protein" in entry]
@@ -57,7 +79,9 @@ def write_monomer(path, name, sequence, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--viral-fasta", required=True)
-    parser.add_argument("--human-json-dir", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--human-json-dir", help="Directory of single-protein AlphaFold3 JSON files")
+    source.add_argument("--human-fasta", help="Multi-record FASTA containing human proteome sequences")
     parser.add_argument("--outdir", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--limit", type=int)
@@ -73,11 +97,20 @@ def main():
     viral_json = monomers / f"{viral_id}.json"
     write_monomer(viral_json, viral_id, viral_seq, args.seed)
 
-    human_files = sorted(Path(args.human_json_dir).glob("*.json"))
+    if args.human_json_dir:
+        human_records = [
+            protein_from_af3_json(path)
+            for path in sorted(Path(args.human_json_dir).glob("*.json"))
+        ]
+        source_description = f"JSON files from {args.human_json_dir}"
+    else:
+        human_records = list(read_multi_fasta(args.human_fasta))
+        source_description = f"FASTA records from {args.human_fasta}"
+
     if args.limit is not None:
-        human_files = human_files[: args.limit]
-    if not human_files:
-        raise ValueError(f"No JSON files found in {args.human_json_dir}")
+        human_records = human_records[: args.limit]
+    if not human_records:
+        raise ValueError(f"No human protein sequences found in {source_description}")
 
     manifest = Path(args.manifest)
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -95,8 +128,13 @@ def main():
                 "human_json",
             ]
         )
-        for human_file in human_files:
-            human_id, human_seq = protein_from_af3_json(human_file)
+        seen_human_ids = {}
+        for human_id, human_seq in human_records:
+            if human_id in seen_human_ids:
+                seen_human_ids[human_id] += 1
+                human_id = sanitize(f"{human_id}_{seen_human_ids[human_id]}")
+            else:
+                seen_human_ids[human_id] = 1
             human_json = humans / f"{human_id}.json"
             write_monomer(human_json, human_id, human_seq, args.seed)
             pair_id = sanitize(f"{viral_id}__{human_id}")
@@ -114,7 +152,8 @@ def main():
             )
 
     print(f"Wrote M029 monomer JSON: {viral_json}")
-    print(f"Wrote {len(human_files)} human monomer JSONs to {humans}")
+    print(f"Wrote {len(human_records)} human monomer JSONs to {humans}")
+    print(f"Human input source: {source_description}")
     print(f"Wrote split workflow manifest: {manifest}")
 
 

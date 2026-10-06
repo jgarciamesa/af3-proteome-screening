@@ -19,13 +19,18 @@ The maintained path is:
 ## Important Files
 
 - `workflow/af3_split/main.nf`: Nextflow pipeline for the CPU/GPU split.
-- `workflow/af3_split/make_inputs.py`: creates monomer JSON inputs and the pair manifest.
+- `workflow/af3_split/make_inputs.py`: creates monomer JSON inputs and the pair manifest from either `proteome_data/*.json` or a multi-record human proteome FASTA.
 - `workflow/af3_split/merge_precomputed_json.py`: combines precomputed chain JSONs into pair JSONs.
 - `workflow/conf/sol_split.config`: Slurm, Apptainer, and resource configuration for Sol.
+- `workflow/conf/sol_split_cpu.config`: CPU-stage Sol config without GPU container flags.
+- `workflow/conf/phoenix_split_cpu.config`: CPU-stage Phoenix config without GPU container flags.
 - `workflow/params/af3_split_smoke.yml`: parameters for the smoke run.
 - `workflow/params/af3_split_full.yml`: parameters for the full run.
 - `workflow/run_smoke_split_on_sol.sbatch`: Sol launcher for a limited test set.
 - `workflow/run_full_split_on_sol.sbatch`: Sol launcher for all available proteome JSONs.
+- `workflow/run_cpu_split_on_sol.sbatch`: CPU-only data-pipeline launcher.
+- `workflow/run_cpu_split_on_phoenix.sbatch`: Phoenix CPU-only data-pipeline launcher.
+- `workflow/run_gpu_split_on_sol.sbatch`: GPU-only inference launcher from precomputed data.
 - `workflow/scripts/summarize_af3_scores.py`: collects AF3 confidence metrics into a TSV.
 - `workflow/docs/m029_af3_split_pipeline_explainer.pdf`: detailed technical/scientific explanation.
 
@@ -64,6 +69,20 @@ From the project root on Sol:
 sbatch workflow/run_smoke_split_on_sol.sbatch
 ```
 
+By default, the launchers read existing single-protein JSONs from `proteome_data/`.
+To start from one large human proteome FASTA instead, pass `HUMAN_FASTA` at
+submission time:
+
+```bash
+HUMAN_FASTA=/path/to/human_proteome.fasta sbatch workflow/run_smoke_split_on_sol.sbatch
+```
+
+For a non-default JSON directory, use:
+
+```bash
+HUMAN_JSON_DIR=/path/to/proteome_jsons sbatch workflow/run_smoke_split_on_sol.sbatch
+```
+
 The smoke launcher currently controls the sample count with `--limit` in:
 
 ```bash
@@ -83,6 +102,101 @@ sbatch workflow/run_full_split_on_sol.sbatch
 For very large campaigns, consider chunking the proteome so the parent Nextflow
 driver does not have to remain alive for the entire full-screen runtime under
 `htc` walltime limits.
+
+## Run CPU And GPU Stages Separately
+
+The split workflow supports three stages:
+
+- `all`: run CPU data pipeline, pair JSON generation, GPU inference, and summary.
+- `cpu`: run only AF3 data-pipeline jobs and publish precomputed chain JSONs.
+- `gpu`: consume precomputed chain JSONs, run inference, and summarize scores.
+
+Run CPU precompute on Sol:
+
+```bash
+# smoke, default 50 samples
+sbatch workflow/run_cpu_split_on_sol.sbatch
+
+# smoke from one multi-record human FASTA
+HUMAN_FASTA=/path/to/human_proteome.fasta sbatch workflow/run_cpu_split_on_sol.sbatch
+
+# full dataset
+RUN_SIZE=full sbatch workflow/run_cpu_split_on_sol.sbatch
+```
+
+For the smoke CPU launcher, change the sample count without editing the file:
+
+```bash
+LIMIT=500 sbatch workflow/run_cpu_split_on_sol.sbatch
+```
+
+The CPU stage writes:
+
+- `results/af3_split_smoke/precomputed/`
+- `workflow/manifests/m029_pairs_split_smoke.tsv`
+
+The CPU launcher uses `workflow/conf/sol_split_cpu.config`, which does not pass
+Apptainer's `--nv` flag. That makes it the safer starting point if you adapt the
+CPU stage for a separate CPU-only cluster. On a different cluster, update the
+module names, container path, database/model paths, queue/QOS values, and bind
+mounts, then copy the resulting `precomputed/` directory and manifest back to
+Sol with `scp -r ... sol:/scratch/jgarc111/af3-cribbs/...`.
+
+For Phoenix, use the existing `af3` mamba environment. It should provide
+Python and `squashfs-tools`:
+
+```bash
+module load mamba/latest
+source activate af3
+```
+
+The Phoenix CPU launcher assumes `/usr/bin/apptainer` is available on compute
+nodes, loads `mamba/latest` and `openjdk-17.0.3_7-4s`, activates the `af3` environment,
+and runs the CPU stage:
+
+```bash
+sbatch workflow/run_cpu_split_on_phoenix.sbatch
+```
+
+Set these environment variables if Phoenix paths differ from Sol:
+
+```bash
+AF3_CONTAINER=/path/to/alphafold-3.0.1.sif \
+PHOENIX_APPTAINER_RUN_OPTIONS="--bind /path/to/db:/data/alphafold --bind /path/to/scratch:/scratch/jgarc111" \
+sbatch workflow/run_cpu_split_on_phoenix.sbatch
+```
+
+After moving those files back to Sol from a CPU-only cluster, run the GPU stage:
+
+```bash
+# smoke
+sbatch workflow/run_gpu_split_on_sol.sbatch
+
+# full dataset
+RUN_SIZE=full sbatch workflow/run_gpu_split_on_sol.sbatch
+```
+
+The GPU launcher creates a handoff manifest with explicit precomputed paths:
+
+- `workflow/manifests/m029_pairs_split_smoke_precomputed.tsv`
+- `workflow/manifests/m029_pairs_split_full_precomputed.tsv`
+
+## Inode Mitigation
+
+Proteome-scale AF3 runs can create many files. To reduce inode pressure:
+
+1. Run in chunks, for example 500 or 1000 pairs per chunk.
+2. Use CPU/GPU stages separately so the CPU work directories can be cleaned once
+   precomputed JSONs are safely copied.
+3. In GPU-stage parameter files, `archive_predictions: true` stores each pair's
+   prediction directory as one tarball under `prediction_archives/`.
+4. In GPU-stage parameter files, `publish_pair_jsons: false` avoids keeping
+   reproducible pair JSONs as durable outputs.
+5. After validating a chunk summary row count, clean that chunk's Nextflow work
+   directory if resume is no longer needed.
+
+The all-in-one smoke/full launchers keep unarchived prediction directories for
+debuggability. The separate GPU launcher uses the more inode-conscious settings.
 
 ## Expected Outputs
 

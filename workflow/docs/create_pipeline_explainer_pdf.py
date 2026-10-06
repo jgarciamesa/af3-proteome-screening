@@ -175,7 +175,8 @@ def build_story():
             "runs GPU inference only after precomputed chain data have been merged into pair "
             "JSONs. This is the central performance strategy: M029 is prepared once, each "
             "human chain is prepared once, and each M029-human pair gets a short GPU "
-            "inference task.",
+            "inference task. The CPU and GPU portions can run in one Nextflow invocation, or "
+            "as separate submissions when CPU capacity is better on another cluster.",
         ),
         p("Pipeline At A Glance", "H1"),
         table(
@@ -205,6 +206,12 @@ def build_story():
                     "run_alphafold.py --run_data_pipeline=false",
                     "Predict structures and confidence metrics from precomputed features.",
                 ],
+                [
+                    "Summary extraction",
+                    "Driver job",
+                    "summarize_af3_scores.py",
+                    "Collect ipTM, pTM, ranking score, and confidence JSON paths.",
+                ],
             ],
             widths=[1.35 * inch, 1.15 * inch, 2.0 * inch, 2.35 * inch],
             small=True,
@@ -227,8 +234,13 @@ def build_story():
         p("Input Files", "H2"),
         bullet("<b>M029.fasta</b>: a single FASTA record for the viral chain."),
         bullet(
-            "<b>proteome_data/*.json</b>: single-chain AlphaFold3 JSON files generated from "
+            "<b>proteome_data/*.json</b>: optional single-chain AlphaFold3 JSON files generated from "
             "the human proteome. Each contains one protein sequence."
+        ),
+        bullet(
+            "<b>Human proteome FASTA</b>: optional multi-record FASTA input. "
+            "<b>make_inputs.py</b> can split it into one AlphaFold3 monomer JSON per human protein "
+            "at the start of the workflow."
         ),
         bullet(
             "<b>workflow/manifests/*split*.tsv</b>: a table connecting each pair ID to "
@@ -244,12 +256,27 @@ def build_story():
             "id\\tviral_id\\thuman_id\\tviral_json\\thuman_json\n"
             "m029__sp_a0a024r1r8_tma7b_human\\tm029\\tsp_a0a024r1r8_tma7b_human\\t.../m029.json\\t.../human.json"
         ),
+        p("Large FASTA Conversion", "H2"),
+        p(
+            "When the human proteome is available as one large FASTA, the launcher can pass "
+            "<b>HUMAN_FASTA=/path/to/human_proteome.fasta</b>. The input-generation step reads "
+            "each FASTA record, sanitizes the record ID, writes one monomer AF3 JSON per protein, "
+            "and then writes the same pair manifest used by the downstream CPU and GPU stages."
+        ),
         p("Why Monomer JSONs First?", "H2"),
         p(
             "AF3 can accept JSONs that already contain precomputed sequence-search and template "
             "information. By creating monomer inputs first, the workflow can ask AF3 to perform "
             "database work once for M029 and once for each unique human chain. This creates a "
             "reusable chain-level cache inside the Nextflow work graph.",
+        ),
+        p("Separate Submission Mode", "H2"),
+        p(
+            "For a CPU-only cluster, the <b>cpu</b> stage produces the monomer data JSONs and "
+            "the original pair manifest. After those files are copied back to Sol, "
+            "<b>make_precomputed_manifest.py</b> creates a GPU-stage manifest with explicit "
+            "<b>viral_data_json</b> and <b>human_data_json</b> columns. The <b>gpu</b> stage then "
+            "skips the data pipeline entirely and starts from those precomputed JSON files.",
         ),
         PageBreak(),
     ]
@@ -335,13 +362,15 @@ def build_story():
             "51 data-pipeline tasks, 50 pair-JSON tasks, and 50 inference tasks.",
         ),
         code(
-            "data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs)).data_json\n\n"
-            "pair_with_human = pair_rows\n"
-            "    .join(data_jsons, by: 0)\n"
-            "    .map { human_id, pair_id, viral_id, human_json -> tuple(viral_id, pair_id, human_json) }\n\n"
-            "pair_with_both = pair_with_human\n"
-            "    .combine(data_jsons, by: 0)\n"
-            "    .map { viral_id, pair_id, human_json, viral_json -> tuple(pair_id, viral_json, human_json) }"
+            "if (params.stage in ['all', 'cpu']) {\n"
+            "    data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs)).data_json\n"
+            "}\n\n"
+            "if (params.stage == 'all') {\n"
+            "    pair_inputs = pair_rows.join(data_jsons, by: 0).combine(data_jsons, by: 0)\n"
+            "}\n\n"
+            "if (params.stage == 'gpu') {\n"
+            "    pair_inputs = precomputed_manifest_rows\n"
+            "}"
         ),
         p("Pair JSON Assembly", "H2"),
         p(
@@ -371,7 +400,9 @@ def build_story():
             "GPU inference is the neural network prediction stage. Because the pair JSON already "
             "contains precomputed MSA and template information, the command disables the data "
             "pipeline and runs structure generation directly. On the 50-sample smoke run, "
-            "inference averaged about one minute per pair on one A100."
+            "inference averaged about one minute per pair on one A100. In separate GPU-stage "
+            "runs, pair JSON publishing is disabled by default and prediction directories are "
+            "published as tarballs to reduce inode pressure."
         ),
         code(
             "python3 /app/alphafold/run_alphafold.py \\\n"
@@ -407,6 +438,7 @@ def build_story():
                 ["*_summary_confidences.json", "Compact confidence metrics, including ipTM, pTM, and ranking score."],
                 ["*_confidences.json", "Detailed per-residue and confidence information."],
                 ["ranking_scores.csv", "AF3 ranking scores for generated samples."],
+                ["prediction_archives/<pair_id>.tar.gz", "Optional archive containing the per-pair prediction directory."],
                 ["summaries/*.tsv", "Project-level table collecting scores across all pairs."],
             ],
             widths=[2.05 * inch, 4.45 * inch],
@@ -430,7 +462,7 @@ def build_story():
                 [
                     "Input generation",
                     "workflow/input_jsons/split_*/monomers/m029.json; workflow/input_jsons/split_*/monomers/humans/*.json; workflow/manifests/m029_pairs_split_*.tsv",
-                    "Create single-chain AF3 JSON inputs and a manifest linking each M029-human pair to its component monomers.",
+                    "Create single-chain AF3 JSON inputs from either proteome_data/*.json or one multi-record human FASTA, then write a manifest linking each M029-human pair to its component monomers.",
                 ],
                 [
                     "AF3_DATA_PIPELINE",
@@ -438,14 +470,19 @@ def build_story():
                     "Store chain-level AF3 data-pipeline outputs: sequence, MSAs, templates, and related precomputed fields.",
                 ],
                 [
+                    "CPU/GPU handoff",
+                    "workflow/manifests/m029_pairs_split_*_precomputed.tsv",
+                    "Add explicit viral_data_json and human_data_json paths so the GPU stage can run independently.",
+                ],
+                [
                     "MAKE_PAIR_JSON",
                     "results/af3_split_*/pair_jsons/<pair_id>.json",
-                    "Create two-chain AF3 inputs that reuse M029 and human precomputed features.",
+                    "Create two-chain AF3 inputs that reuse M029 and human precomputed features. Separate GPU runs avoid publishing these files by default.",
                 ],
                 [
                     "AF3_INFERENCE",
-                    "results/af3_split_*/predictions/<pair_id>/*",
-                    "Write AF3 structure predictions, confidence JSONs, ranking scores, and model files for each pair.",
+                    "results/af3_split_*/predictions/<pair_id>/* or results/af3_split_*/prediction_archives/<pair_id>.tar.gz",
+                    "Write AF3 structure predictions, confidence JSONs, ranking scores, and model files for each pair. Archives reduce durable file count.",
                 ],
                 [
                     "Summary extraction",
@@ -467,8 +504,9 @@ def build_story():
             "It is the file to rank by ipTM, pTM, and ranking score."
         ),
         bullet(
-            "<b>results/.../predictions/<pair_id>/<pair_id>_summary_confidences.json</b> is the "
-            "source JSON for scalar confidence metrics."
+            "<b>results/.../predictions/<pair_id>/<pair_id>_summary_confidences.json</b>, or "
+            "the same file inside <b>prediction_archives/<pair_id>.tar.gz</b>, is the source "
+            "JSON for scalar confidence metrics."
         ),
         bullet(
             "<b>results/.../predictions/<pair_id>/<pair_id>_model.cif</b> and related CIF files "
@@ -576,6 +614,10 @@ def build_story():
             "step because it tests scheduler pressure, filesystem behavior, and summary merging "
             "without committing to the entire proteome at once."
         ),
+        p("Inode Strategy", "H2"),
+        bullet("Prefer separate CPU and GPU stages for large runs so CPU work directories can be cleaned after precomputed JSONs are copied and verified."),
+        bullet("Use GPU-stage archives to store each pair prediction as one tarball rather than many durable files."),
+        bullet("Keep Nextflow work directories only until resume is no longer needed for that chunk."),
         PageBreak(),
     ]
 
@@ -600,10 +642,14 @@ def build_story():
         code(
             "workflow/af3_split/main.nf\n"
             "workflow/af3_split/make_inputs.py\n"
+            "workflow/af3_split/make_precomputed_manifest.py\n"
             "workflow/af3_split/merge_precomputed_json.py\n"
             "workflow/conf/sol_split.config\n"
+            "workflow/conf/sol_split_cpu.config\n"
             "workflow/run_smoke_split_on_sol.sbatch\n"
             "workflow/run_full_split_on_sol.sbatch\n"
+            "workflow/run_cpu_split_on_sol.sbatch\n"
+            "workflow/run_gpu_split_on_sol.sbatch\n"
             "workflow/scripts/summarize_af3_scores.py"
         ),
         p("References", "H2"),
