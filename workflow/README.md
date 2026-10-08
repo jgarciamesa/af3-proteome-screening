@@ -294,6 +294,53 @@ seff <AF3_DATA_PIPELINE_child_job_id>
 seff <AF3_INFERENCE_child_job_id>
 ```
 
+## Compare CPU Runtime On Sol And Phoenix
+
+Save each cluster's `results/af3_split_smoke/nextflow_cpu_trace.txt` under a
+distinct name before another run overwrites it (and before `make clean`). For an
+all-stage Sol run, use `nextflow_trace.txt` instead; the script selects only
+`AF3_DATA_PIPELINE` tasks.
+
+Copy both traces to one machine, then run:
+
+```bash
+# Install in your chosen Python environment if matplotlib is not available.
+python3 -m pip install matplotlib
+
+python3 workflow/scripts/compare_cpu_runtimes.py \
+    --sol-trace /path/to/sol_cpu_trace.txt \
+    --phoenix-trace /path/to/phoenix_cpu_trace.txt \
+    --outdir summaries/cpu_runtime_comparison
+```
+
+The comparison uses successful, uncached tasks with matching protein IDs,
+including M029. Failed attempts, cached results, missing execution times, and
+unmatched proteins are reported in `comparison_metadata.json`. Multiple successful
+entries for the same protein are rejected; provide a single-run trace per cluster.
+Matching IDs do not prove identical sequences: use the same input dataset,
+container, databases, CPU count, and memory request on both clusters.
+
+Outputs:
+
+- `cpu_runtime_comparison.png` and `.pdf`: execution-time distributions, a
+  paired scatter plot, and submission-to-completion distributions.
+- `matched_tasks.tsv`: per-protein timings, job IDs, resource fields when
+  available, and Sol/Phoenix execution-time ratios (above 1 means Phoenix was faster).
+- `summary.tsv`: counts, mean/median/min/max minutes, and summed task-hours for
+  the matched tasks.
+- `comparison_metadata.json`: source paths, exclusions, unmatched IDs, and
+  interpretation notes.
+
+Nextflow's `realtime` measures task execution; `duration` measures time from
+submission to completion, including waiting. The latter helps distinguish
+execution performance from scheduling delays; it is not a pure queue-time
+measurement. Summed task-hours are not total elapsed workflow time because jobs
+run concurrently. The script supports formatted durations and raw milliseconds.
+See the [Nextflow trace field definitions](https://docs.seqera.io/nextflow/reference/config/trace).
+
+A single comparison reflects those runs' filesystem/cache conditions and cluster
+load. Use repeated runs of the same sample set for a stronger performance comparison.
+
 ## Score Table
 
 The summary table contains one row per pair:
