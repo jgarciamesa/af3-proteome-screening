@@ -198,6 +198,24 @@ Proteome-scale AF3 runs can create many files. To reduce inode pressure:
 The all-in-one smoke/full launchers keep unarchived prediction directories for
 debuggability. The separate GPU launcher uses the more inode-conscious settings.
 
+## Clean Up A Run
+
+After all workflow jobs have finished, run from the project root:
+
+```bash
+make -n clean  # preview
+make clean
+```
+
+This removes all smoke/full run artifacts: Nextflow work directories, results
+(including precomputed chain data and predictions), summaries, Slurm logs,
+generated input JSONs/manifests, and Nextflow cache/logs. Resume is no longer
+available after cleanup. Copy any outputs you need before cleaning, and finish
+the GPU stage before deleting CPU precomputed data.
+
+Source FASTA files, `proteome_data/`, container images, model files, and workflow
+code/tools are preserved.
+
 ## Expected Outputs
 
 Smoke run outputs:
