@@ -1,8 +1,8 @@
 #!/bin/bash
 #SBATCH -N 1
 #SBATCH -c 2
-#SBATCH -p htc
-#SBATCH --time=0-03:50:00
+#SBATCH -p public
+#SBATCH --time=7-00:00:00
 #SBATCH --mem=8G
 #SBATCH -o logs/af3_split_cpu_phoenix.%j.out
 #SBATCH -e logs/af3_split_cpu_phoenix.%j.err

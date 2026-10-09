@@ -159,6 +159,10 @@ and runs the CPU stage:
 sbatch workflow/run_cpu_split_on_phoenix.sbatch
 ```
 
+The Phoenix CPU Nextflow driver uses the `public` partition and requests seven
+days (`7-00:00:00`) so it can
+supervise the full campaign. Individual CPU tasks retain their 230-minute limit.
+
 Set these environment variables if Phoenix paths differ from Sol:
 
 ```bash
