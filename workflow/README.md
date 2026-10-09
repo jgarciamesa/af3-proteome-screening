@@ -204,6 +204,9 @@ The separate Sol/Phoenix CPU launchers now:
 - Validate each data JSON against the original chain name, sequence, chain ID,
   and seed, including reusable MSA/template fields, before declaring success.
   Publication errors fail the workflow, preventing successful-run cleanup.
+- Stage the validator and pair-merge helper from the workflow checkout as
+  Nextflow file inputs. Helpers no longer depend on a cluster-specific
+  `af3_bin` path; a missing validator fails before expensive searches start.
 - Retry each CPU task up to twice (three total attempts), then fail the run.
   Retries retain the existing CPU/memory/time requests; persistent OOM or timeout
   failures still need investigation. Failed/interrupted runs retain work/cache

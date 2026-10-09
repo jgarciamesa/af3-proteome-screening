@@ -8,7 +8,6 @@ params.seed = 11
 params.af3_script = '/app/alphafold/run_alphafold.py'
 params.af3_model_dir = '/scratch/jgarc111/alphafold3/models'
 params.af3_db_dir = '/data/alphafold/alphafold3/db_20250131'
-params.af3_bin = "${projectDir}"
 params.af3_db_args = ''
 params.stage = 'all'
 params.publish_pair_jsons = true
@@ -23,12 +22,14 @@ process AF3_DATA_PIPELINE {
 
     input:
     tuple val(id), path(json)
+    path validator
 
     output:
     tuple val(id), path("${id}_data.json"), emit: data_json
 
     script:
     """
+    test -r ${validator}
     python3 ${params.af3_script} \\
         --json_path=${json} \\
         --model_dir=${params.af3_model_dir} \\
@@ -36,7 +37,7 @@ process AF3_DATA_PIPELINE {
         --run_inference=false \\
         ${params.af3_db_args}
 
-    python3 ${params.af3_bin}/validate_precomputed.py \\
+    python3 ${validator} \\
         --data ${id}/${id}_data.json --input ${json}
     mv ${id}/${id}_data.json ${id}_data.json
     rmdir ${id}
@@ -50,13 +51,14 @@ process MAKE_PAIR_JSON {
 
     input:
     tuple val(pair_id), path(viral_data), path(human_data)
+    path merge_script
 
     output:
     tuple val(pair_id), path("${pair_id}.json"), emit: pair_json
 
     script:
     """
-    ${params.af3_bin}/merge_precomputed_json.py \\
+    python3 ${merge_script} \\
         --pair-id ${pair_id} \\
         --viral-data-json ${viral_data} \\
         --human-data-json ${human_data} \\
@@ -121,7 +123,8 @@ workflow {
             .map { row -> tuple(row.human_id, file(row.human_json)) }
             .unique { item -> item[0] }
 
-        data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs)).data_json
+        validator = file("${projectDir}/validate_precomputed.py", checkIfExists: true)
+        data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs), validator).data_json
     }
 
     if (params.stage == 'all') {
@@ -152,7 +155,8 @@ workflow {
     }
 
     if (params.stage in ['all', 'gpu']) {
-        MAKE_PAIR_JSON(pair_inputs)
+        merge_script = file("${projectDir}/merge_precomputed_json.py", checkIfExists: true)
+        MAKE_PAIR_JSON(pair_inputs, merge_script)
         AF3_INFERENCE(MAKE_PAIR_JSON.out.pair_json)
     }
 }

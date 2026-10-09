@@ -4,6 +4,7 @@ import copy
 import csv
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -134,6 +135,37 @@ class CPUStorageTests(unittest.TestCase):
         self.assertEqual(published.stat().st_ino, self.data.stat().st_ino)
         self.data.unlink()
         validate_precomputed.validate(published, self.input)
+
+    def test_cpu_shell_uses_staged_validator_and_fails_before_search_if_missing(self):
+        task = self.root / "task"
+        task.mkdir()
+        shutil.copy2(self.input, task / "human.json")
+        shutil.copy2(SCRIPTS / "validate_precomputed.py", task / "validate_precomputed.py")
+        runner = task / "mock_af3.py"
+        runner.write_text(
+            "import argparse, json\nfrom pathlib import Path\n"
+            "p=argparse.ArgumentParser(); p.add_argument('--json_path'); p.add_argument('--output_dir')\n"
+            "a,_=p.parse_known_args(); r=json.loads(Path(a.json_path).read_text())\n"
+            "r['sequences'][0]['protein'].update(unpairedMsa='', pairedMsa='', templates=[])\n"
+            "d=Path(a.output_dir)/r['name']; d.mkdir()\n"
+            "(d/(r['name']+'_data.json')).write_text(json.dumps(r))\n"
+        )
+        section = (SCRIPTS / "main.nf").read_text().split("process AF3_DATA_PIPELINE {", 1)[1]
+        script = section.split('    """', 2)[1]
+        replacements = {"validator": "validate_precomputed.py", "id": "human",
+                        "json": "human.json", "params.af3_script": "mock_af3.py",
+                        "params.af3_model_dir": "unused", "params.af3_db_args": ""}
+        for key, value in replacements.items():
+            script = script.replace("${" + key + "}", value)
+        script = script.replace("\\\\", "\\").replace("\\$", "$")
+        subprocess.run(["bash", "-ue", "-c", script], cwd=task, check=True, capture_output=True)
+        validate_precomputed.validate(task / "human_data.json", task / "human.json")
+        self.assertFalse((task / "human").exists())
+        (task / "human_data.json").unlink()
+        (task / "validate_precomputed.py").unlink()
+        failed = subprocess.run(["bash", "-ue", "-c", script], cwd=task, capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertFalse((task / "human").exists())
 
 
 if __name__ == "__main__":

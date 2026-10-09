@@ -363,7 +363,7 @@ def build_story():
         ),
         code(
             "if (params.stage in ['all', 'cpu']) {\n"
-            "    data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs)).data_json\n"
+            "    data_jsons = AF3_DATA_PIPELINE(viral_inputs.mix(human_inputs), validator).data_json\n"
             "}\n\n"
             "if (params.stage == 'all') {\n"
             "    pair_inputs = pair_rows.join(data_jsons, by: 0).combine(data_jsons, by: 0)\n"
