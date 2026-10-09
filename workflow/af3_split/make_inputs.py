@@ -79,7 +79,12 @@ def write_if_changed(path, text):
             fh.close()
             os.replace(temporary, path)
         finally:
-            temporary.unlink(missing_ok=True)
+            # Python <3.8 has no Path.unlink(missing_ok=...). After a successful
+            # replacement the temporary pathname is already gone.
+            try:
+                temporary.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def write_monomer(path, name, sequence, seed):

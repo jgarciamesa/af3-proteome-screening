@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "af3_split"
 sys.path.insert(0, str(SCRIPTS))
@@ -42,6 +43,22 @@ class CPUStorageTests(unittest.TestCase):
         make_inputs.write_monomer(self.input, "human", "ACDEF", 12)
         self.assertEqual(json.loads(self.input.read_text())["modelSeeds"], [12])
         self.assertNotEqual(self.input.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_cleanup_supports_legacy_unlink_and_failed_replacement(self):
+        unlink = Path.unlink
+
+        def legacy_unlink(path):
+            return unlink(path)
+
+        with mock.patch.object(Path, "unlink", legacy_unlink):
+            make_inputs.write_if_changed(self.input, "updated\n")
+            self.assertEqual(self.input.read_text(), "updated\n")
+            before = set(self.root.iterdir())
+            with mock.patch.object(make_inputs.os, "replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    make_inputs.write_if_changed(self.input, "different\n")
+            self.assertEqual(self.input.read_text(), "updated\n")
+            self.assertEqual(set(self.root.iterdir()), before)
 
     def test_launcher_input_generation_preserves_manifest_and_all_inputs(self):
         viral = self.root / "viral.fasta"
