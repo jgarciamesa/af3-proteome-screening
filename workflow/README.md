@@ -151,7 +151,8 @@ source activate af3
 ```
 
 The Phoenix CPU launcher assumes `/usr/bin/apptainer` is available on compute
-nodes, loads `mamba/latest` and `openjdk-17.0.3_7-4s`, activates the `af3` environment,
+nodes, defaults to the image `/home/jgarc111/alphafold-3.0.1.sif`, loads
+`mamba/latest` and `openjdk-17.0.3_7-4s`, activates the `af3` environment,
 and runs the CPU stage:
 
 ```bash
