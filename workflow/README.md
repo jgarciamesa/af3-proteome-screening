@@ -183,6 +183,51 @@ The GPU launcher creates a handoff manifest with explicit precomputed paths:
 
 ## Inode Mitigation
 
+For the CPU-stage file inventory and proposed reductions, see
+[CPU inode investigation](docs/cpu_inode_plan.md). The CPU process already
+publishes only one data JSON per chain; persistent Nextflow task files,
+generated monomer inputs, per-chain directories, and copied outputs are the
+remaining targets. The plan covers flat outputs, optional hard links, inputs
+generated in scratch, small CPU batches, and archived campaign handoffs.
+
+The separate Sol/Phoenix CPU launchers now:
+
+- Validate each data JSON against the original chain name, sequence, chain ID,
+  and seed, including reusable MSA/template fields, before declaring success.
+  Publication errors fail the workflow, preventing successful-run cleanup.
+- Retry each CPU task up to twice (three total attempts), then fail the run.
+  Retries retain the existing CPU/memory/time requests; persistent OOM or timeout
+  failures still need investigation. Failed/interrupted runs retain work/cache
+  for `-resume`, and regenerating identical inputs/manifests preserves timestamps.
+- Publish flat `precomputed/<id>_data.json` outputs. The GPU handoff generator
+  supports both flat and legacy `<id>/<id>_data.json` layouts; flat takes priority.
+- Select hard-link publication when persistent work/results share a filesystem,
+  and copies otherwise. Set `CPU_PUBLISH_MODE=copy` if the filesystem disallows
+  hard links. Scratch input staging remains symlinks because node scratch may
+  be a separate filesystem.
+- Enable `cleanup = true` by default in the CPU configs, removing work only
+  after the entire run and publication finish successfully. Durable copied or
+  hard-linked precomputed outputs survive. Successful-run task logs are removed;
+  published Nextflow trace/report/timeline files remain. This does not reduce
+  peak inode use during an unfinished run.
+
+To retain successful CPU work and ordinary resume state for debugging:
+
+```bash
+CPU_CLEANUP=false sbatch workflow/run_cpu_split_on_sol.sbatch
+# The same variables are supported by run_cpu_split_on_phoenix.sbatch.
+CPU_PUBLISH_MODE=copy sbatch workflow/run_cpu_split_on_sol.sbatch
+```
+
+All-stage and GPU launchers keep their existing cleanup/retry configurations.
+The CPU process's flat output and validation also apply to all-stage runs.
+Changing the CPU task script/output layout invalidates old task cache matches:
+the first run after this upgrade recomputes old CPU tasks. To resume an existing
+unfinished campaign without recomputing, finish it with its original workflow
+version and apply this upgrade to the next campaign. After successful cleanup,
+rerunning the CPU launcher recomputes chains; use the GPU launcher for the next
+stage. Automatic reuse of published precompute after cleanup is not implemented.
+
 Proteome-scale AF3 runs can create many files. To reduce inode pressure:
 
 1. Run in chunks, for example 500 or 1000 pairs per chunk.
@@ -223,7 +268,7 @@ Smoke run outputs:
 - `workflow/input_jsons/split_smoke/monomers/m029.json`
 - `workflow/input_jsons/split_smoke/monomers/humans/*.json`
 - `workflow/manifests/m029_pairs_split_smoke.tsv`
-- `results/af3_split_smoke/precomputed/*/*_data.json`
+- `results/af3_split_smoke/precomputed/*_data.json`
 - `results/af3_split_smoke/pair_jsons/*.json`
 - `results/af3_split_smoke/predictions/<pair_id>/`
 - `results/af3_split_smoke/nextflow_trace.txt`

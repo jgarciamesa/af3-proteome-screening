@@ -4,7 +4,10 @@
 import argparse
 import csv
 import json
+import io
+import os
 import re
+import tempfile
 from pathlib import Path
 
 
@@ -65,6 +68,20 @@ def protein_from_af3_json(path):
     return sanitize(record.get("name") or Path(path).stem), sequence
 
 
+def write_if_changed(path, text):
+    """Keep identical inputs' timestamps intact for Nextflow's default cache."""
+    if path.exists() and path.read_bytes() == text.encode():
+        return
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as fh:
+        temporary = Path(fh.name)
+        try:
+            fh.write(text)
+            fh.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def write_monomer(path, name, sequence, seed):
     record = {
         "name": name,
@@ -73,7 +90,7 @@ def write_monomer(path, name, sequence, seed):
         "dialect": "alphafold3",
         "version": 1,
     }
-    path.write_text(json.dumps(record, indent=2) + "\n")
+    write_if_changed(path, json.dumps(record, indent=2) + "\n")
 
 
 def main():
@@ -114,7 +131,7 @@ def main():
 
     manifest = Path(args.manifest)
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    with manifest.open("w", newline="") as fh:
+    with io.StringIO(newline="") as fh:
         writer = csv.writer(fh, delimiter="\t")
         writer.writerow(
             [
@@ -150,6 +167,8 @@ def main():
                     str(human_json.resolve()),
                 ]
             )
+        manifest_text = fh.getvalue()
+    write_if_changed(manifest, manifest_text)
 
     print(f"Wrote M029 monomer JSON: {viral_json}")
     print(f"Wrote {len(human_records)} human monomer JSONs to {humans}")

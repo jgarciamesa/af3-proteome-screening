@@ -100,10 +100,29 @@ python3 workflow/af3_split/make_inputs.py \
     "${limit_args[@]}" \
     --seed 11
 
+# Hard links avoid duplicate output inodes when persistent work/results share a filesystem.
+# Leave scratch input staging as symlinks: node scratch can be a different filesystem.
+mkdir -p "$work_dir" "$outdir/precomputed"
+cpu_publish_mode="${CPU_PUBLISH_MODE:-auto}"
+if [[ "$cpu_publish_mode" == "auto" ]]; then
+    cpu_publish_mode=$(python3 - "$work_dir" "$outdir/precomputed" <<'PYMODE'
+import os
+import sys
+print("link" if os.stat(sys.argv[1]).st_dev == os.stat(sys.argv[2]).st_dev else "copy")
+PYMODE
+    )
+fi
+if [[ "$cpu_publish_mode" != "copy" && "$cpu_publish_mode" != "link" ]]; then
+    echo "CPU_PUBLISH_MODE must be auto, copy, or link" >&2
+    exit 2
+fi
+echo "CPU publication mode: $cpu_publish_mode; cleanup: ${CPU_CLEANUP:-true}"
+
 nextflow run workflow/af3_split/main.nf \
     -profile apptainer \
     -c workflow/conf/phoenix_split_cpu.config \
     -params-file "$params" \
+    --cpu_publish_mode "$cpu_publish_mode" \
     -work-dir "$work_dir" \
     -with-report "$outdir/nextflow_cpu_report.html" \
     -with-timeline "$outdir/nextflow_cpu_timeline.html" \

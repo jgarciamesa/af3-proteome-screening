@@ -3,13 +3,25 @@
 
 import argparse
 import csv
+import io
 from pathlib import Path
+from make_inputs import write_if_changed
+
+
+def precomputed_path(directory, chain_id):
+    flat = directory / f"{chain_id}_data.json"
+    legacy = directory / chain_id / f"{chain_id}_data.json"
+    if flat.is_file():
+        return flat
+    if legacy.is_file():
+        return legacy
+    raise FileNotFoundError(f"Missing precomputed data JSON: {flat} (or {legacy})")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, help="Pair manifest from make_inputs.py")
-    parser.add_argument("--precomputed-dir", required=True, help="Directory containing per-chain <id>/<id>_data.json files")
+    parser.add_argument("--precomputed-dir", required=True, help="Directory containing flat <id>_data.json or legacy <id>/<id>_data.json files")
     parser.add_argument("--out", required=True, help="Output TSV manifest for GPU-stage runs")
     args = parser.parse_args()
 
@@ -17,7 +29,7 @@ def main():
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    with Path(args.manifest).open() as in_fh, out.open("w", newline="") as out_fh:
+    with Path(args.manifest).open() as in_fh, io.StringIO(newline="") as out_fh:
         reader = csv.DictReader(in_fh, delimiter="\t")
         fieldnames = list(reader.fieldnames or [])
         for field in ("viral_data_json", "human_data_json"):
@@ -28,18 +40,16 @@ def main():
 
         count = 0
         for row in reader:
-            viral_data = precomputed_dir / row["viral_id"] / f"{row['viral_id']}_data.json"
-            human_data = precomputed_dir / row["human_id"] / f"{row['human_id']}_data.json"
-            missing = [str(path) for path in (viral_data, human_data) if not path.exists()]
-            if missing:
-                raise FileNotFoundError(
-                    "Missing precomputed data JSON(s) for "
-                    f"{row['id']}: {', '.join(missing)}"
-                )
+            viral_data = precomputed_path(precomputed_dir, row["viral_id"])
+            human_data = precomputed_path(precomputed_dir, row["human_id"])
             row["viral_data_json"] = str(viral_data.resolve())
             row["human_data_json"] = str(human_data.resolve())
             writer.writerow(row)
             count += 1
+        if not count:
+            raise ValueError("Pair manifest contains no rows")
+        text = out_fh.getvalue()
+    write_if_changed(out, text)
 
     print(f"Wrote {count} GPU-stage manifest rows to {out}")
 

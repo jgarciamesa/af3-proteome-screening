@@ -8,23 +8,24 @@ params.seed = 11
 params.af3_script = '/app/alphafold/run_alphafold.py'
 params.af3_model_dir = '/scratch/jgarc111/alphafold3/models'
 params.af3_db_dir = '/data/alphafold/alphafold3/db_20250131'
-params.af3_bin = "${projectDir}/../bin"
+params.af3_bin = "${projectDir}"
 params.af3_db_args = ''
 params.stage = 'all'
 params.publish_pair_jsons = true
 params.archive_predictions = false
+params.cpu_publish_mode = 'copy'
 
 process AF3_DATA_PIPELINE {
     tag "$id"
     label 'af3_cpu'
     container '/packages/apps/simg/alphafold-3.0.1.sif'
-    publishDir "${params.outdir}/precomputed", mode: 'copy'
+    publishDir "${params.outdir}/precomputed", mode: params.cpu_publish_mode, failOnError: true, overwrite: true
 
     input:
     tuple val(id), path(json)
 
     output:
-    tuple val(id), path("${id}/${id}_data.json"), emit: data_json
+    tuple val(id), path("${id}_data.json"), emit: data_json
 
     script:
     """
@@ -34,6 +35,11 @@ process AF3_DATA_PIPELINE {
         --output_dir=\$PWD \\
         --run_inference=false \\
         ${params.af3_db_args}
+
+    python3 ${params.af3_bin}/validate_precomputed.py \\
+        --data ${id}/${id}_data.json --input ${json}
+    mv ${id}/${id}_data.json ${id}_data.json
+    rmdir ${id}
     """
 }
 
@@ -96,17 +102,22 @@ workflow {
     if (!['all', 'cpu', 'gpu'].contains(params.stage)) {
         error "Set --stage to one of: all, cpu, gpu"
     }
+    if (!['copy', 'link'].contains(params.cpu_publish_mode)) {
+        error "Set --cpu_publish_mode to copy or link; published data must survive work cleanup"
+    }
 
     if (params.stage in ['all', 'cpu']) {
         viral_inputs = channel
             .fromPath(params.manifest)
             .splitCsv(header: true, sep: '\t')
+            .ifEmpty { error "CPU manifest contains no chain inputs" }
             .map { row -> tuple(row.viral_id, file(row.viral_json)) }
             .unique { item -> item[0] }
 
         human_inputs = channel
             .fromPath(params.manifest)
             .splitCsv(header: true, sep: '\t')
+            .ifEmpty { error "CPU manifest contains no chain inputs" }
             .map { row -> tuple(row.human_id, file(row.human_json)) }
             .unique { item -> item[0] }
 
