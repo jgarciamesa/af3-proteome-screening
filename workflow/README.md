@@ -341,6 +341,98 @@ See the [Nextflow trace field definitions](https://docs.seqera.io/nextflow/refer
 A single comparison reflects those runs' filesystem/cache conditions and cluster
 load. Use repeated runs of the same sample set for a stronger performance comparison.
 
+## Investigate CPU Memory And Efficiency Before Tuning
+
+The saved 50-human smoke-test comparison, source traces, and accounting-export
+commands are documented in [CPU smoke efficiency](docs/cpu_smoke_efficiency/README.md).
+
+Use the full run's child-job accounting instead of a few `seff` reports. After
+the CPU jobs finish, run on the cluster (change `--label` for Sol):
+
+```bash
+python3 workflow/scripts/profile_cpu_resources.py \
+    --trace results/af3_split_smoke/nextflow_cpu_trace.txt \
+    --manifest workflow/manifests/m029_pairs_split_smoke.tsv \
+    --collect-slurm \
+    --label Phoenix \
+    --outdir summaries/phoenix_cpu_resources
+```
+
+The script reads `sacct` for the trace's **child** IDs, including job steps;
+it does not submit jobs or change requests. It saves the accounting export,
+per-attempt `task_resources.tsv`, `length_summary.tsv`, metadata, and PNG/PDF
+plots of sequence length against memory, memory/allocation fraction, CPU
+efficiency, and runtime. M029 is included. Failed/OOM attempts have distinct
+markers and are retained; cached tasks are excluded. Missing metrics stay
+missing. Resource allocations come from Slurm, without assuming 4 cores/24 GB.
+
+If matplotlib is unavailable on the cluster, add `--no-plot`, copy the trace,
+manifest, and saved `slurm_accounting.psv` to a machine with matplotlib, and run:
+
+```bash
+python3 workflow/scripts/profile_cpu_resources.py \
+    --trace /path/to/phoenix_cpu_trace.txt \
+    --manifest /path/to/m029_pairs_split_smoke.tsv \
+    --sacct /path/to/slurm_accounting.psv \
+    --label Phoenix \
+    --outdir summaries/phoenix_cpu_resources
+```
+
+For manual accounting exports, use the trace's child IDs, **retain step rows**,
+and use exactly these columns and units:
+
+```bash
+sacct --parsable2 --units=K --jobs=CHILD_ID_1,CHILD_ID_2 \
+    --format=JobID,State,ExitCode,AllocCPUS,NNodes,ElapsedRaw,TotalCPU,ReqMem,AllocTRES,MaxRSS,NodeList,Submit \
+    > slurm_accounting.psv
+```
+
+Interpretation:
+
+- Allocated CPU efficiency is `100 * TotalCPU / (AllocCPUS * ElapsedRaw)`.
+  At 4 allocated cores, 50% represents about 2 cores busy on average, not proof
+  that a 2-core request would have the same runtime. Trace `%cpu` is a different
+  measurement and is retained separately.
+- Slurm `MaxRSS` is the largest sampled non-extern step/task RSS. The script
+  does not sum unrelated maxima or parent/step CPU records. For this workflow's
+  single-node batch jobs it is useful evidence, but plugin/cgroup settings and
+  sampling affect whether it captures the whole process tree's true peak.
+- Near-limit RSS indicates little measured headroom. `OUT_OF_MEMORY`, cgroup
+  OOM messages, and killed subprocesses establish stronger evidence. OOM/failed
+  peaks do not establish how much memory a successful run would need; successful
+  summaries alone can hide the hardest sequences.
+- Compare long sequences with short sequences on the same nodes and allocation;
+  also check MSA depth and MSA/template-stage timings in `.command.err` or
+  `.command.log`. High memory and low efficiency can coexist with I/O waits,
+  serial work, or excessive search concurrency. Overall efficiency cannot
+  distinguish these causes.
+
+Use the table's `hash` to find the task's directory beneath
+`work_split_cpu_smoke/`. For representative long/short tasks, inspect the actual
+generated submission directives, HMMER commands, and errors:
+
+```bash
+rg '^#SBATCH' work_split_cpu_smoke/XX/TASK_PREFIX*/.command.run
+rg -n -i -- 'out.of.memory|oom|killed|--cpu|deduplicat|took|Launching subprocess' \
+    work_split_cpu_smoke/XX/TASK_PREFIX*/.command.err \
+    work_split_cpu_smoke/XX/TASK_PREFIX*/.command.log
+```
+
+The current AF3 CPU command does not set `--jackhmmer_n_cpu`. Upstream AF3 3.0.1
+defaults this to `min(multiprocessing.cpu_count(), 8)` and runs four protein
+database searches concurrently. Check the installed container's source/help
+and logged commands: default thread counts need not match the Slurm allocation.
+This is a hypothesis to verify, not a reason to change requests immediately.
+See [AF3 3.0.1 thread defaults](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/run_alphafold.py),
+[search concurrency](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/src/alphafold3/data/pipeline.py),
+[performance notes](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/docs/performance.md),
+and [Slurm accounting definitions](https://slurm.schedmd.com/sacct.html).
+
+Preserve these diagnostic files before `make clean`. Decide on memory tiers or
+a controlled CPU/thread benchmark only after reviewing the measured failures,
+headroom, and stage timings. No workflow resource requests are changed by this
+diagnostic script.
+
 ## Score Table
 
 The summary table contains one row per pair:

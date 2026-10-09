@@ -1,0 +1,48 @@
+{
+  "matched_humans": 49,
+  "excluded_m029": true,
+  "allocation": "User confirmed both runs used four CPUs per task; no Slurm accounting export available.",
+  "notes": [
+    "Efficiency proxy = Nextflow trace %cpu / 4; not Slurm TotalCPU/(AllocCPUS*ElapsedRaw).",
+    "Statistics are per-task means/medians, not allocation-weighted whole-run efficiency.",
+    "Matched runtime sums exclude unsuccessful work.",
+    "Non-execution time is duration minus realtime, not pure queue wait."
+  ],
+  "excluded_humans": [
+    {
+      "protein_id": "sp_a1kz92_pxdnl_human",
+      "Sol": {
+        "task_id": "35",
+        "hash": "64/0ee702",
+        "native_id": "1478735",
+        "name": "AF3_DATA_PIPELINE (sp_a1kz92_pxdnl_human)",
+        "status": "COMPLETED",
+        "exit": "0",
+        "submit": "2026-10-08 15:21:41.227",
+        "duration": "2h 22m 8s",
+        "realtime": "2h 22m 4s",
+        "%cpu": "381.2%",
+        "peak_rss": "23.3 GB",
+        "peak_vmem": "25.9 GB",
+        "rchar": "371.8 GB",
+        "wchar": "34.1 GB"
+      },
+      "Phoenix": {
+        "task_id": "35",
+        "hash": "bb/06b249",
+        "native_id": "21768965",
+        "name": "AF3_DATA_PIPELINE (sp_a1kz92_pxdnl_human)",
+        "status": "FAILED",
+        "exit": "1",
+        "submit": "2026-10-07 17:25:17.164",
+        "duration": "2h 32m 9s",
+        "realtime": "2h 31m 40s",
+        "%cpu": "-",
+        "peak_rss": "-",
+        "peak_vmem": "-",
+        "rchar": "-",
+        "wchar": "-"
+      }
+    }
+  ]
+}
