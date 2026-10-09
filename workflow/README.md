@@ -197,6 +197,10 @@ generated in scratch, small CPU batches, and archived campaign handoffs.
 
 The separate Sol/Phoenix CPU launchers now:
 
+- Allow up to 1,000 outstanding Nextflow executor tasks (`queueSize = 1000`).
+  Pending and running jobs share this limit; Slurm account/QOS limits and
+  available resources determine actual running concurrency. The submission
+  rate remains 20 jobs per second (`submitRateLimit = '20 sec'`).
 - Validate each data JSON against the original chain name, sequence, chain ID,
   and seed, including reusable MSA/template fields, before declaring success.
   Publication errors fail the workflow, preventing successful-run cleanup.
