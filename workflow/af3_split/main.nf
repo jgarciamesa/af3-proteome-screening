@@ -9,6 +9,7 @@ params.af3_script = '/app/alphafold/run_alphafold.py'
 params.af3_model_dir = '/scratch/jgarc111/alphafold3/models'
 params.af3_db_dir = '/data/alphafold/alphafold3/db_20250131'
 params.af3_db_args = ''
+params.af3_jackhmmer_n_cpu = null
 params.stage = 'all'
 params.publish_pair_jsons = true
 params.archive_predictions = false
@@ -35,7 +36,7 @@ process AF3_DATA_PIPELINE {
         --model_dir=${params.af3_model_dir} \\
         --output_dir=\$PWD \\
         --run_inference=false \\
-        ${params.af3_db_args}
+        ${params.af3_db_args}${params.af3_jackhmmer_n_cpu != null ? " --jackhmmer_n_cpu=${params.af3_jackhmmer_n_cpu}" : ''}
 
     python3 ${validator} \\
         --data ${id}/${id}_data.json --input ${json}

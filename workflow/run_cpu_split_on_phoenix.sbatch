@@ -116,19 +116,33 @@ if [[ "$cpu_publish_mode" != "copy" && "$cpu_publish_mode" != "link" ]]; then
     echo "CPU_PUBLISH_MODE must be auto, copy, or link" >&2
     exit 2
 fi
-echo "CPU publication mode: $cpu_publish_mode; cleanup: ${CPU_CLEANUP:-true}"
+echo "CPU publication mode: $cpu_publish_mode; cleanup: ${CPU_CLEANUP:-false}"
+
+cpu_config="workflow/conf/phoenix_split_cpu.config"
+cpu_report_prefix="${CPU_REPORT_PREFIX:-$outdir/nextflow_cpu}"
+if [[ ! -r "$cpu_config" ]]; then
+    echo "CPU config is not readable: $cpu_config" >&2
+    exit 2
+fi
+mkdir -p "$(dirname "$cpu_report_prefix")"
+resume_args=(-resume)
+if [[ -n "${CPU_RESUME:-}" ]]; then
+    resume_args+=("$CPU_RESUME")
+fi
+echo "CPU config: $cpu_config; reports: $cpu_report_prefix; resume: ${CPU_RESUME:-last run}"
 
 nextflow run workflow/af3_split/main.nf \
     -profile apptainer \
-    -c workflow/conf/phoenix_split_cpu.config \
+    -c "$cpu_config" \
     -params-file "$params" \
+    --manifest "${CPU_MANIFEST:-$manifest}" \
     --cpu_publish_mode "$cpu_publish_mode" \
     -work-dir "$work_dir" \
-    -with-report "$outdir/nextflow_cpu_report.html" \
-    -with-timeline "$outdir/nextflow_cpu_timeline.html" \
-    -with-trace "$outdir/nextflow_cpu_trace.txt" \
-    -resume
+    -with-report "${cpu_report_prefix}_report.html" \
+    -with-timeline "${cpu_report_prefix}_timeline.html" \
+    -with-trace "${cpu_report_prefix}_trace.txt" \
+    "${resume_args[@]}"
 
 echo "CPU stage complete."
 echo "Precomputed data: $outdir/precomputed"
-echo "Pair manifest: $manifest"
+echo "Pair manifest: ${CPU_MANIFEST:-$manifest}"

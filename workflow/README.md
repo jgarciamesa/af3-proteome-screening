@@ -200,16 +200,17 @@ The separate Sol/Phoenix CPU launchers now:
 - Allow up to 1,000 outstanding Nextflow executor tasks (`queueSize = 1000`).
   Pending and running jobs share this limit; Slurm account/QOS limits and
   available resources determine actual running concurrency. The submission
-  rate remains 20 jobs per second (`submitRateLimit = '20 sec'`).
+  rate is 20 jobs per second on Sol and 100 jobs per minute on Phoenix.
 - Validate each data JSON against the original chain name, sequence, chain ID,
   and seed, including reusable MSA/template fields, before declaring success.
   Publication errors fail the workflow, preventing successful-run cleanup.
 - Stage the validator and pair-merge helper from the workflow checkout as
   Nextflow file inputs. Helpers no longer depend on a cluster-specific
   `af3_bin` path; a missing validator fails before expensive searches start.
-- Retry each CPU task up to twice (three total attempts), then fail the run.
-  Retries retain the existing CPU/memory/time requests; persistent OOM or timeout
-  failures still need investigation. Failed/interrupted runs retain work/cache
+- Retry each CPU task up to twice (three total attempts). Sol retains its fixed
+  resource requests and stops on exhausted retries. Phoenix increases memory
+  and time, lets independent chains finish, and returns a nonzero workflow
+  exit status for any exhausted chains. Failed/interrupted runs retain work/cache
   for `-resume`, and regenerating identical inputs/manifests preserves timestamps.
 - Publish flat `precomputed/<id>_data.json` outputs. The GPU handoff generator
   supports both flat and legacy `<id>/<id>_data.json` layouts; flat takes priority.
@@ -217,11 +218,12 @@ The separate Sol/Phoenix CPU launchers now:
   and copies otherwise. Set `CPU_PUBLISH_MODE=copy` if the filesystem disallows
   hard links. Scratch input staging remains symlinks because node scratch may
   be a separate filesystem.
-- Enable `cleanup = true` by default in the CPU configs, removing work only
-  after the entire run and publication finish successfully. Durable copied or
-  hard-linked precomputed outputs survive. Successful-run task logs are removed;
-  published Nextflow trace/report/timeline files remain. This does not reduce
-  peak inode use during an unfinished run.
+- Sol enables successful-run cleanup by default; Phoenix retains work by
+  default to preserve resume evidence. Set `CPU_CLEANUP=true` on Phoenix to
+  opt into successful-run cleanup. Durable copied or hard-linked precomputed
+  outputs survive cleanup; task logs are removed and published Nextflow
+  trace/report/timeline files remain. This does not reduce peak inode use
+  during an unfinished run.
 
 To retain successful CPU work and ordinary resume state for debugging:
 
@@ -233,6 +235,105 @@ CPU_PUBLISH_MODE=copy sbatch workflow/run_cpu_split_on_sol.sbatch
 
 All-stage and GPU launchers keep their existing cleanup/retry configurations.
 The CPU process's flat output and validation also apply to all-stage runs.
+
+### Recover an interrupted Phoenix CPU campaign
+
+`workflow/conf/phoenix_split_cpu.config` is the single Phoenix CPU configuration.
+It retains work by default and requests 24, 48, then 96 GB over
+three attempts. Attempt one uses `htc` for 230 minutes; retries use `public`
+for 8 and 16 hours, because `htc` has a four-hour maximum. Set
+`PHOENIX_CPU_RETRY_PARTITION` if the longer-time partition differs. The
+partition rule uses the requested time (`task.time <= 4.h`), so edits to
+the time tiers also update routing. Keep any partition overrides consistent
+with their actual time limits. Each Phoenix CPU task now requests 16 physical
+cores and sets `af3_jackhmmer_n_cpu = 2`. Four concurrent Jackhmmer processes
+then use eight worker threads plus four master threads, with headroom for
+Python. The later template Hmmsearch uses eight workers plus one master and
+also fits. Numerical-library worker pools are capped at one thread. Memory
+requests are bounded starting points, not measurements of each chain's needs.
+
+Phoenix uses `--qos=public --hint=nomultithread` by default, requesting one
+hardware thread per core. `PHOENIX_CPU_CLUSTER_OPTIONS` replaces the QoS/site
+options; the launcher config appends the no-hyperthreading hint. Overrides must
+not include conflicting thread/core hints. Nextflow's existing
+batch-shell `B:USR2@30` warning is retained; an additional `--signal=USR2@180`
+would target job steps and would not itself be a Slurm cancellation command.
+The site-specific `SLURM_SKIP_EPILOG` variable is not enabled by default:
+its effects on Phoenix's completion reports have not been independently verified.
+
+The Phoenix executor keeps at most 1,000 tasks outstanding, batches up to
+1,000 job IDs per cancellation command, checks tasks every 10 seconds, and
+queries scheduler status at a one-minute cadence. The latter is Nextflow's
+default, not a reduction from this workflow's previous scheduler query rate.
+Submissions are limited to 100 per minute, so initially filling 1,000 slots
+takes roughly ten minutes instead of the previous rate's nominal 50 seconds.
+After a job finishes, Nextflow waits up to five minutes for `.exitcode` to
+appear before reporting the missing exit status. This is a 30-second increase
+over its 270-second default, not a detector for jobs that still appear running.
+
+If the third attempt fails, the configuration lets the remaining independent
+tasks finish and returns a nonzero workflow exit code at the end
+(`workflow.failOnIgnore = true`). Missing chains remain explicit failures;
+this does not make the scientific campaign complete. Deterministic sequence
+validation and short-chain template parsing failures still need separate
+resolution. The Phoenix CPU config is intended for `stage: cpu`.
+
+Some jobs can finish while Nextflow is aborting, leaving exit-zero work that
+is not marked completed in the cache. First validate such outputs on Phoenix
+using the reviewed `salvage_candidates.tsv` inventory. Run from the original
+campaign launch directory with the original inputs, work, and validator:
+
+```bash
+# Default: validate candidates, write an audit, and publish nothing.
+python3 workflow/scripts/recover_cpu_outputs.py \
+    --candidates summaries/phoenix_failure_review/salvage_candidates.tsv \
+    --audit summaries/phoenix_salvage_check.tsv
+
+# Publish only valid candidates; existing results are never overwritten.
+# Also validate all published monomers and create a manifest of remaining work.
+python3 workflow/scripts/recover_cpu_outputs.py \
+    --candidates summaries/phoenix_failure_review/salvage_candidates.tsv \
+    --audit summaries/phoenix_salvage_publish.tsv \
+    --publish \
+    --manifest workflow/manifests/m029_pairs_split_full.tsv \
+    --remaining-manifest workflow/manifests/m029_pairs_split_remaining.tsv \
+    --publication-audit summaries/phoenix_publication_validation.tsv
+```
+
+Use fresh audit/remaining-manifest paths for repeated checks. Validation reads
+the JSON files and can take time on shared storage. Unavailable or invalid
+candidates are recorded and cause a nonzero helper exit; they remain in the
+remaining-work manifest. Review that audit before submitting. A dry run's
+manifest, if requested, only excludes already published validated outputs.
+Publication does not modify the Nextflow database; the remaining-work manifest
+prevents recomputation of recovered human monomers. If its row count is zero,
+the CPU campaign has no remaining work to submit.
+
+Inspect `nextflow log` to identify the original session, then use its name or
+UUID in `CPU_RESUME`. The Phoenix launcher always uses the single CPU config
+and accepts these optional manifest, report, and resume overrides:
+
+```bash
+CPU_MANIFEST=workflow/manifests/m029_pairs_split_remaining.tsv \
+CPU_REPORT_PREFIX=results/af3_split_full/nextflow_cpu_recovery \
+CPU_RESUME=ORIGINAL_SESSION_NAME_OR_UUID \
+RUN_SIZE=full \
+sbatch workflow/run_cpu_split_on_phoenix.sbatch
+```
+
+Keep the original manifest, task script, validator, container, and monomer
+input files unchanged when recovering the original outputs. The new explicit
+Jackhmmer worker flag changes the CPU task command and its cache match: create
+and use the validated remaining-work manifest before restarting with the new
+thread allocation. Completed human monomers are then excluded; the common
+viral monomer may run again because the CPU workflow includes it with every
+manifest. The launcher preserves identical generated inputs'
+timestamps, uses the original work directory, and writes recovery reports
+under the distinct prefix. The helper does not resolve selenocysteine
+normalization or empty template results, or assume that a Slurm `COMPLETED`
+state alone establishes a valid published JSON. Preserve the original full
+manifest for the eventual full GPU handoff.
+
 Changing the CPU task script/output layout invalidates old task cache matches:
 the first run after this upgrade recomputes old CPU tasks. To resume an existing
 unfinished campaign without recomputing, finish it with its original workflow
@@ -475,11 +576,46 @@ rg -n -i -- 'out.of.memory|oom|killed|--cpu|deduplicat|took|Launching subprocess
     work_split_cpu_smoke/XX/TASK_PREFIX*/.command.log
 ```
 
-The current AF3 CPU command does not set `--jackhmmer_n_cpu`. Upstream AF3 3.0.1
+The failed campaign did not set `--jackhmmer_n_cpu`. Upstream AF3 3.0.1
 defaults this to `min(multiprocessing.cpu_count(), 8)` and runs four protein
-database searches concurrently. Check the installed container's source/help
-and logged commands: default thread counts need not match the Slurm allocation.
-This is a hypothesis to verify, not a reason to change requests immediately.
+database searches concurrently. The failed campaign's supplied task logs confirm
+`--cpu 8` while the submission scripts request four CPUs. That is eight worker
+threads per search: up to 32 Jackhmmer workers across four searches, plus master
+threads and Python overhead. It does not allocate 32 physical cores; with Slurm
+CPU binding enforced, all those threads share the four allocated CPUs.
+
+Setting `--jackhmmer_n_cpu=4` would still permit 16 workers across the four
+searches. It is not a four-thread budget for the whole AlphaFold process.
+`OMP_NUM_THREADS` and `HMMER_NCPU` do not replace the explicit `--cpu` argument
+AlphaFold passes to Jackhmmer. The later template Hmmsearch step also has its
+own thread setting; changing the Jackhmmer flag does not control it.
+
+The earlier smoke comparison's 49 matched successful human tasks averaged
+347.2% Nextflow CPU usage, about 3.47 core-equivalents on four allocated CPUs.
+That confirms substantial use of the allocation, not that eight-thread searches
+are optimal or that extra allocated cores would produce proportional speedup.
+Oversubscribed configurations are not allowed for these ASU runs. The Phoenix
+config now allocates 16 physical cores, passes `--jackhmmer_n_cpu=2`, disables
+hardware multithreading with `--hint=nomultithread`, and caps OpenMP, OpenBLAS,
+MKL, and NumExpr worker pools at one thread. The combined Jackhmmer budget is
+12 threads including masters, and the separate template-search phase uses nine
+threads including its master. Neither phase requires hardware hyperthreads.
+Software worker threads and hardware hyperthreading are distinct; both the
+software budget and the physical-core request must be configured consistently.
+
+Any future performance comparison must also fit within the allocated physical
+cores. For example, compare one versus two Jackhmmer workers per search while
+keeping the 16-core allocation, memory, time limits, databases, and sample set
+constant. Compare runtime, allocated CPU-hours, peak memory, failures, and
+MSA/template validity. Use separate output/work directories and representative
+short, long, and deep-MSA chains; repeated runs help account for filesystem
+caching and cluster load.
+
+`params.af3_jackhmmer_n_cpu` controls the explicit worker flag. Its default is
+unset for other workflow configurations; Phoenix sets it to two. Changing it
+changes the rendered CPU task command and invalidates cache matches. Use the
+validated remaining-work manifest to exclude completed and recovered human
+monomers before resuming the interrupted campaign with the new flag.
 See [AF3 3.0.1 thread defaults](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/run_alphafold.py),
 [search concurrency](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/src/alphafold3/data/pipeline.py),
 [performance notes](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/docs/performance.md),

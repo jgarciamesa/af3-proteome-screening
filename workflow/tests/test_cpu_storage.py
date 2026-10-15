@@ -145,7 +145,9 @@ class CPUStorageTests(unittest.TestCase):
         runner.write_text(
             "import argparse, json\nfrom pathlib import Path\n"
             "p=argparse.ArgumentParser(); p.add_argument('--json_path'); p.add_argument('--output_dir')\n"
+            "p.add_argument('--jackhmmer_n_cpu', type=int)\n"
             "a,_=p.parse_known_args(); r=json.loads(Path(a.json_path).read_text())\n"
+            "Path('observed_workers.txt').write_text(str(a.jackhmmer_n_cpu))\n"
             "r['sequences'][0]['protein'].update(unpairedMsa='', pairedMsa='', templates=[])\n"
             "d=Path(a.output_dir)/r['name']; d.mkdir()\n"
             "(d/(r['name']+'_data.json')).write_text(json.dumps(r))\n"
@@ -157,8 +159,11 @@ class CPUStorageTests(unittest.TestCase):
                         "params.af3_model_dir": "unused", "params.af3_db_args": ""}
         for key, value in replacements.items():
             script = script.replace("${" + key + "}", value)
+        thread_expression = '${params.af3_jackhmmer_n_cpu != null ? " --jackhmmer_n_cpu=${params.af3_jackhmmer_n_cpu}" : \'\'}'
+        script = script.replace(thread_expression, " --jackhmmer_n_cpu=2")
         script = script.replace("\\\\", "\\").replace("\\$", "$")
         subprocess.run(["bash", "-ue", "-c", script], cwd=task, check=True, capture_output=True)
+        self.assertEqual((task / "observed_workers.txt").read_text(), "2")
         validate_precomputed.validate(task / "human_data.json", task / "human.json")
         self.assertFalse((task / "human").exists())
         (task / "human_data.json").unlink()
