@@ -3,12 +3,14 @@
 import csv
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from recover_cpu_outputs import recover, remaining_manifest
+from recover_cpu_outputs import candidates_from_trace, recover, remaining_manifest
 
 
 class RecoveryTests(unittest.TestCase):
@@ -80,6 +82,60 @@ class RecoveryTests(unittest.TestCase):
         with (self.root / "pending.tsv").open() as handle:
             row = next(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(row["human_json"], original_path)
+
+    def make_interrupted_trace(self):
+        task = self.root / "work_tree" / "ab" / "123456abcdef"
+        task.parent.mkdir(parents=True)
+        shutil.copytree(self.work, task)
+        failed = task.parent / "fedcbabcdef"
+        shutil.copytree(self.work, failed)
+        (failed / ".exitcode").write_text("1\n")
+        trace = self.root / "trace.tsv"
+        fields = ["name", "hash", "native_id", "status", "exit"]
+        rows = [
+            ["AF3_DATA_PIPELINE (human)", "ab/123456", "123", "ABORTED", "-"],
+            ["AF3_DATA_PIPELINE (human)", "ab/123456", "123", "ABORTED", "-"],
+            ["AF3_DATA_PIPELINE (failed)", "ab/fedcba", "124", "FAILED", "1"],
+            ["AF3_DATA_PIPELINE (completed)", "ab/123456", "125", "COMPLETED", "0"],
+        ]
+        with trace.open("w", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t")
+            writer.writerow(fields)
+            writer.writerows(rows)
+        return trace, task
+
+    def test_trace_discovers_only_unique_exit_zero_interrupted_tasks(self):
+        trace, task = self.make_interrupted_trace()
+        candidates = candidates_from_trace(trace, self.root / "work_tree")
+        self.assertEqual(candidates, [{"chain": "human", "native_id": "123", "workdir": str(task.resolve())}])
+
+    def test_ambiguous_trace_hash_does_not_select_a_directory(self):
+        trace, task = self.make_interrupted_trace()
+        shutil.copytree(task, task.parent / "123456fffffff")
+        with self.assertRaisesRegex(ValueError, "Ambiguous task hash"):
+            candidates_from_trace(trace, self.root / "work_tree")
+
+    def test_cli_recovers_from_trace_without_candidate_inventory(self):
+        trace, _ = self.make_interrupted_trace()
+        script = Path(__file__).resolve().parents[1] / "scripts/recover_cpu_outputs.py"
+        audit = self.root / "audit.tsv"
+        result = subprocess.run([sys.executable, str(script), "--trace", str(trace),
+                                 "--work", str(self.root / "work_tree"),
+                                 "--precomputed", str(self.published), "--audit", str(audit), "--publish"],
+                                capture_output=True, text=True, check=True)
+        self.assertIn('"published": 1', result.stdout)
+        self.assertTrue((self.published / "human_data.json").is_file())
+        with audit.open() as handle:
+            self.assertEqual(len(list(csv.DictReader(handle, delimiter="\t"))), 1)
+
+    def test_missing_inventory_reports_actionable_error_without_traceback(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/recover_cpu_outputs.py"
+        result = subprocess.run([sys.executable, str(script), "--candidates", str(self.root / "missing.tsv"),
+                                 "--audit", str(self.root / "audit.tsv")], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Cannot read recovery inputs", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.root / "audit.tsv").exists())
 
 
 if __name__ == "__main__":

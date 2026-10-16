@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Validate interrupted CPU outputs; optionally publish them without overwriting.
 
-Use salvage_candidates.tsv from the Phoenix failure review. The default only
-writes an audit TSV. --publish explicitly enables publication of valid outputs.
+Use a saved Nextflow --trace to discover exit-zero interrupted tasks, or pass
+an existing --candidates inventory. The default only writes an audit TSV.
+--publish explicitly enables publication of valid outputs.
 This does not edit Nextflow's cache or mark tasks as successful in its database.
 """
 
@@ -19,6 +20,46 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "af3_split"))
 from validate_precomputed import validate
+
+
+def candidates_from_trace(trace, work):
+    """Discover unique interrupted task directories without a local inventory.
+
+    An exit-zero file only identifies a candidate. recover() still validates the
+    actual JSON against its original input before any publication takes place.
+    """
+    work = work.resolve()
+    if not work.is_dir():
+        raise ValueError(f"Work directory is missing: {work}")
+    with trace.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        required = {"name", "hash", "native_id", "status", "exit"}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError(f"Trace requires columns: {', '.join(sorted(required))}")
+        records = list(reader)
+    candidates, seen = [], set()
+    for row in records:
+        match = re.fullmatch(r"AF3_DATA_PIPELINE \(([A-Za-z0-9_.-]+)\)", row["name"])
+        if not match or (row["status"] in {"COMPLETED", "CACHED"} and row["exit"] == "0"):
+            continue
+        task_hash = row["hash"]
+        if not re.fullmatch(r"[0-9a-f]{2}/[0-9a-f]+", task_hash):
+            continue
+        matches = sorted(path for path in work.glob(task_hash + "*") if path.is_dir())
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous task hash {task_hash}: multiple work directories")
+        if not matches or matches[0] in seen:
+            continue
+        directory = matches[0]
+        try:
+            if (directory / ".exitcode").read_text().strip() != "0":
+                continue
+        except OSError:
+            continue
+        seen.add(directory)
+        candidates.append({"chain": match[1], "native_id": row["native_id"],
+                           "workdir": str(directory)})
+    return candidates
 
 
 def publish_exclusive(source, destination):
@@ -123,7 +164,11 @@ def remaining_manifest(manifest, precomputed, remaining, audit):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidates", required=True, type=Path)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--candidates", type=Path, help="Previously generated candidate inventory TSV")
+    inputs.add_argument("--trace", type=Path, help="Saved Nextflow trace from the interrupted campaign")
+    parser.add_argument("--work", type=Path, default=Path("work_split_cpu_full"),
+                        help="Original work directory, used with --trace")
     parser.add_argument("--precomputed", type=Path,
                         default=Path("results/af3_split_full/precomputed"))
     parser.add_argument("--audit", required=True, type=Path)
@@ -140,8 +185,18 @@ def main():
         parser.error("Audit and manifest output paths must be distinct and must not already exist")
     if args.manifest and args.remaining_manifest.resolve() == args.manifest.resolve():
         parser.error("The remaining manifest must not replace the original manifest")
-    with args.candidates.open(newline="") as handle:
-        candidates = list(csv.DictReader(handle, delimiter="\t"))
+    try:
+        if args.trace:
+            candidates = candidates_from_trace(args.trace, args.work)
+            print(f"Discovered {len(candidates)} unique exit-zero interrupted task candidates.")
+        else:
+            with args.candidates.open(newline="") as handle:
+                reader = csv.DictReader(handle, delimiter="\t")
+                if not {"chain", "native_id", "workdir"}.issubset(reader.fieldnames or []):
+                    raise ValueError("Candidate inventory requires chain, native_id, and workdir columns")
+                candidates = list(reader)
+    except (OSError, ValueError) as error:
+        parser.error(f"Cannot read recovery inputs: {error}")
     fields = ["chain", "native_id", "workdir", "data", "status", "error"]
     counts = Counter()
     # Refuse to replace an earlier audit. Flush each row so interrupted checks

@@ -279,26 +279,36 @@ validation and short-chain template parsing failures still need separate
 resolution. The Phoenix CPU config is intended for `stage: cpu`.
 
 Some jobs can finish while Nextflow is aborting, leaving exit-zero work that
-is not marked completed in the cache. First validate such outputs on Phoenix
-using the reviewed `salvage_candidates.tsv` inventory. Run from the original
-campaign launch directory with the original inputs, work, and validator:
+is not marked completed in the cache. The recovery helper can discover these
+candidates directly from the saved diagnostic trace and original work
+directories; a separate `salvage_candidates.tsv` inventory is not required.
+Run from the original campaign launch directory with the original inputs,
+work, and validator. Adjust `--trace` if the diagnostics were saved elsewhere:
 
 ```bash
 # Default: validate candidates, write an audit, and publish nothing.
 python3 workflow/scripts/recover_cpu_outputs.py \
-    --candidates summaries/phoenix_failure_review/salvage_candidates.tsv \
+    --trace summaries/phoenix_failure/trace.tsv \
+    --work work_split_cpu_full \
     --audit summaries/phoenix_salvage_check.tsv
 
 # Publish only valid candidates; existing results are never overwritten.
 # Also validate all published monomers and create a manifest of remaining work.
 python3 workflow/scripts/recover_cpu_outputs.py \
-    --candidates summaries/phoenix_failure_review/salvage_candidates.tsv \
+    --trace summaries/phoenix_failure/trace.tsv \
+    --work work_split_cpu_full \
     --audit summaries/phoenix_salvage_publish.tsv \
     --publish \
     --manifest workflow/manifests/m029_pairs_split_full.tsv \
     --remaining-manifest workflow/manifests/m029_pairs_split_remaining.tsv \
     --publication-audit summaries/phoenix_publication_validation.tsv
 ```
+
+The helper deduplicates interrupted task directories, requires exit code zero
+on disk, and validates their actual JSONs before publishing. Existing candidate
+inventories remain supported with `--candidates PATH` instead of `--trace`.
+The earlier review inventory was a local analysis artifact under ignored
+`summaries/`; it is not supplied by `git pull`.
 
 Use fresh audit/remaining-manifest paths for repeated checks. Validation reads
 the JSON files and can take time on shared storage. Unavailable or invalid
