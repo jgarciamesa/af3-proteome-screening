@@ -286,10 +286,12 @@ Run from the original campaign launch directory with the original inputs,
 work, and validator. Adjust `--trace` if the diagnostics were saved elsewhere:
 
 ```bash
+# These examples assume eight allocated physical CPU cores.
 # Default: validate candidates, write an audit, and publish nothing.
 python3 workflow/scripts/recover_cpu_outputs.py \
     --trace summaries/phoenix_failure/trace.tsv \
     --work work_split_cpu_full \
+    --workers 7 \
     --audit summaries/phoenix_salvage_check.tsv
 
 # Publish only valid candidates; existing results are never overwritten.
@@ -297,6 +299,7 @@ python3 workflow/scripts/recover_cpu_outputs.py \
 python3 workflow/scripts/recover_cpu_outputs.py \
     --trace summaries/phoenix_failure/trace.tsv \
     --work work_split_cpu_full \
+    --workers 7 \
     --audit summaries/phoenix_salvage_publish.tsv \
     --publish \
     --manifest workflow/manifests/m029_pairs_split_full.tsv \
@@ -309,6 +312,26 @@ on disk, and validates their actual JSONs before publishing. Existing candidate
 inventories remain supported with `--candidates PATH` instead of `--trace`.
 The earlier review inventory was a local analysis artifact under ignored
 `summaries/`; it is not supplied by `git pull`.
+
+`--workers` enables process-based parallel JSON validation; the default is one
+(sequential). With eight allocated cores, use at most seven workers, reserving
+one core for coordination. The helper checks `SLURM_CPUS_PER_TASK` and process
+CPU affinity and refuses worker counts that exceed this budget. Workers only
+validate files; the parent serializes publication and audit writes. Increase
+workers only within available memory: concurrent JSON parsing increases peak
+RAM, and shared filesystem bandwidth can limit speedup. Use fewer workers if
+the allocation has insufficient memory for several large JSONs at once.
+
+Progress bars show discovery, recovery, and publication validation, including
+completed counts, elapsed time, and approximate ETA. Redirected/job output uses
+periodic text lines instead of terminal control sequences. Use `--no-progress`
+to disable updates. Publication validation streams its audit as checks finish;
+the remaining-work manifest is written only after that phase completes. Checks
+finish in varying order in parallel mode, but pair order in the remaining
+manifest follows the original manifest. Validations from the recovery phase
+are reused in the publication phase only while the input and data file
+identities, sizes, and timestamps are unchanged; no prior-run audit is trusted
+as a validation cache. Missing publications are skipped without parsing inputs.
 
 Use fresh audit/remaining-manifest paths for repeated checks. Validation reads
 the JSON files and can take time on shared storage. Unavailable or invalid

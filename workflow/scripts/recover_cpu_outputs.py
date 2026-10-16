@@ -9,20 +9,107 @@ This does not edit Nextflow's cache or mark tasks as successful in its database.
 
 import argparse
 from collections import Counter
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import csv
 import errno
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
 import shutil
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "af3_split"))
 from validate_precomputed import validate
 
 
-def candidates_from_trace(trace, work):
+class Progress:
+    """Dependency-free terminal bar, with readable periodic lines in job logs."""
+
+    def __init__(self, label, total, enabled=True):
+        self.label, self.total, self.done = label, total, 0
+        self.enabled = enabled
+        self.started = time.monotonic()
+        self.updated = -float("inf")
+        self.terminal = sys.stderr.isatty()
+        self.render(force=True)
+        if self.enabled and self.terminal and not self.total:
+            print(file=sys.stderr, flush=True)
+
+    def render(self, force=False):
+        if not self.enabled:
+            return
+        now = time.monotonic()
+        if not force and now - self.updated < (0.5 if self.terminal else 5):
+            return
+        elapsed = now - self.started
+        fraction = self.done / self.total if self.total else 1
+        eta = elapsed * (self.total - self.done) / self.done if self.done else None
+        bar = "#" * int(24 * fraction) + "-" * (24 - int(24 * fraction))
+        eta_text = f"{eta / 60:.1f} min" if eta is not None else "estimating"
+        line = (f"{self.label} [{bar}] {self.done}/{self.total} "
+                f"({100 * fraction:.1f}%) elapsed {elapsed / 60:.1f} min, ETA {eta_text}")
+        print(("\r" if self.terminal else "") + line + ("\033[K" if self.terminal else ""),
+              end="" if self.terminal else "\n", file=sys.stderr, flush=True)
+        self.updated = now
+
+    def advance(self):
+        self.done += 1
+        self.render(force=self.done == self.total)
+        if self.enabled and self.terminal and self.done == self.total:
+            print(file=sys.stderr, flush=True)
+
+
+def parallel_results(function, items, workers, progress):
+    """Bound in-flight JSON loads; write audits and publish only in the parent."""
+    if workers == 1:
+        for item in items:
+            yield function(item)
+            progress.advance()
+        return
+    # Spawn rather than fork: workers do not inherit large parsed JSON objects.
+    with ProcessPoolExecutor(max_workers=workers,
+                             mp_context=multiprocessing.get_context("spawn")) as pool:
+        remaining = iter(items)
+        pending = set()
+        for _ in range(workers):
+            try:
+                pending.add(pool.submit(function, next(remaining)))
+            except StopIteration:
+                break
+        while pending:
+            finished, pending = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+            progress.render()
+            for future in finished:
+                yield future.result()
+                progress.advance()
+                try:
+                    pending.add(pool.submit(function, next(remaining)))
+                except StopIteration:
+                    pass
+
+
+def file_signature(data, source):
+    """Detect changed/replaced files before reusing a validation in this run."""
+    signature = []
+    for path in (data, source):
+        stat = Path(path).stat()
+        signature.append((stat.st_dev, stat.st_ino, stat.st_size,
+                          stat.st_mtime_ns, stat.st_ctime_ns))
+    return tuple(signature)
+
+
+def validate_stable(data, source):
+    before = file_signature(data, source)
+    validate(data, source)
+    if before != file_signature(data, source):
+        raise ValueError(f"Files changed during validation: {data}")
+    return before
+
+
+def candidates_from_trace(trace, work, show_progress=False):
     """Discover unique interrupted task directories without a local inventory.
 
     An exit-zero file only identifies a candidate. recover() still validates the
@@ -38,7 +125,9 @@ def candidates_from_trace(trace, work):
             raise ValueError(f"Trace requires columns: {', '.join(sorted(required))}")
         records = list(reader)
     candidates, seen = [], set()
+    progress = Progress("Discovering tasks", len(records), show_progress)
     for row in records:
+        progress.advance()
         match = re.fullmatch(r"AF3_DATA_PIPELINE \(([A-Za-z0-9_.-]+)\)", row["name"])
         if not match or (row["status"] in {"COMPLETED", "CACHED"} and row["exit"] == "0"):
             continue
@@ -98,22 +187,73 @@ def recover(row, published_dir, publish=False):
         legacy = published_dir / chain / f"{chain}_data.json"
         existing = next((p for p in (destination, legacy) if p.exists()), None)
         if existing is not None:
-            validate(existing, source)
-            result.update(data=str(existing), status="already_published_valid")
+            signature = validate_stable(existing, source)
+            result.update(data=str(existing), status="already_published_valid", _signature=signature)
         else:
             data = work / f"{chain}_data.json"
-            validate(data, source)
-            result.update(data=str(data), status="validated_candidate")
+            signature = validate_stable(data, source)
+            result.update(data=str(data), status="validated_candidate", _signature=signature)
             if publish:
                 published_dir.mkdir(parents=True, exist_ok=True)
                 publish_exclusive(data, destination)
-                result.update(data=str(destination), status="published")
+                result.update(data=str(destination), status="published",
+                              _signature=file_signature(destination, source))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         result.update(status="unavailable_or_invalid", error=str(error))
     return result
 
 
-def remaining_manifest(manifest, precomputed, remaining, audit):
+def recover_task(payload):
+    row, published_dir = payload
+    return row, recover(row, published_dir, publish=False)
+
+
+def finish_publication(row, result, precomputed, verified):
+    """Serialize publication so duplicate candidates cannot race each other."""
+    source = Path(row["workdir"]) / f"{row['chain']}.json"
+    destination = precomputed / f"{row['chain']}_data.json"
+    try:
+        if destination.exists():
+            signature = file_signature(destination, source)
+            if verified.get(row["chain"]) != signature:
+                signature = validate_stable(destination, source)
+            result.update(data=str(destination), status="already_published_valid", _signature=signature)
+        else:
+            data = Path(result["data"])
+            if file_signature(data, source) != result["_signature"]:
+                raise ValueError(f"Files changed before publication: {data}")
+            precomputed.mkdir(parents=True, exist_ok=True)
+            publish_exclusive(data, destination)
+            result.update(data=str(destination), status="published",
+                          _signature=file_signature(destination, source))
+    except (OSError, ValueError) as error:
+        result.update(status="unavailable_or_invalid", error=str(error))
+        result.pop("_signature", None)
+    return result
+
+
+def check_publication(payload):
+    chain, source, precomputed, verified_signature = payload
+    flat = precomputed / f"{chain}_data.json"
+    legacy = precomputed / chain / f"{chain}_data.json"
+    data = flat if flat.exists() else legacy
+    result = {"chain": chain, "input": source, "data": str(data), "status": "", "error": ""}
+    try:
+        # Missing publications need work; avoid loading thousands of inputs for them.
+        if not data.is_file():
+            raise FileNotFoundError(f"Missing published data: {data}")
+        if json.loads(Path(source).read_text()).get("name") != chain:
+            raise ValueError("Input name differs from manifest chain")
+        if verified_signature is None or file_signature(data, source) != verified_signature:
+            validate_stable(data, source)
+        result["status"] = "validated_published"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        result.update(status="needs_work", error=str(error))
+    return result
+
+
+def remaining_manifest(manifest, precomputed, remaining, audit, workers=1,
+                       show_progress=False, verified=None):
     """Exclude a pair only when both published monomers validate against inputs.
 
     Keep the original input path strings so completed tasks can still match the
@@ -132,28 +272,20 @@ def remaining_manifest(manifest, precomputed, remaining, audit):
             if chain in sources and sources[chain] != source:
                 raise ValueError(f"Conflicting input paths for {chain}")
             sources[chain] = source
-    checks = []
     valid = set()
-    for chain, source in sorted(sources.items()):
-        flat = precomputed / f"{chain}_data.json"
-        legacy = precomputed / chain / f"{chain}_data.json"
-        data = flat if flat.exists() else legacy
-        result = {"chain": chain, "input": source, "data": str(data), "status": "", "error": ""}
-        try:
-            if json.loads(Path(source).read_text()).get("name") != chain:
-                raise ValueError("Input name differs from manifest chain")
-            validate(data, source)
-            valid.add(chain)
-            result["status"] = "validated_published"
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            result.update(status="needs_work", error=str(error))
-        checks.append(result)
-    pending = [r for r in pairs if r["viral_id"] not in valid or r["human_id"] not in valid]
-    # Do not replace a previous manifest or audit; callers should use fresh names.
+    verified = verified or {}
+    tasks = [(chain, source, precomputed, verified.get(chain)) for chain, source in sorted(sources.items())]
+    progress = Progress("Checking publications", len(tasks), show_progress)
+    # Stream the audit during validation so a slow phase no longer looks idle.
     with audit.open("x", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(checks[0]), delimiter="\t")
+        writer = csv.DictWriter(handle, fieldnames=["chain", "input", "data", "status", "error"], delimiter="\t")
         writer.writeheader()
-        writer.writerows(checks)
+        for result in parallel_results(check_publication, tasks, workers, progress):
+            if result["status"] == "validated_published":
+                valid.add(result["chain"])
+            writer.writerow(result)
+            handle.flush()
+    pending = [r for r in pairs if r["viral_id"] not in valid or r["human_id"] not in valid]
     with remaining.open("x", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
         writer.writeheader()
@@ -173,10 +305,27 @@ def main():
                         default=Path("results/af3_split_full/precomputed"))
     parser.add_argument("--audit", required=True, type=Path)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="Validation processes (default: 1); reserve one allocated CPU for coordination")
+    parser.add_argument("--no-progress", action="store_true", help="Disable progress bars and periodic log updates")
     parser.add_argument("--manifest", type=Path, help="Original pair manifest; paths are relative to the campaign launch directory")
     parser.add_argument("--remaining-manifest", type=Path)
     parser.add_argument("--publication-audit", type=Path)
     args = parser.parse_args()
+    budgets = []
+    if os.environ.get("SLURM_CPUS_PER_TASK"):
+        try:
+            budgets.append(int(os.environ["SLURM_CPUS_PER_TASK"]))
+        except ValueError:
+            parser.error("SLURM_CPUS_PER_TASK must be an integer")
+    if hasattr(os, "sched_getaffinity"):
+        budgets.append(len(os.sched_getaffinity(0)))
+    budgets.append(os.cpu_count() or 1)
+    cpu_budget = max(1, min(budgets))
+    worker_limit = max(1, cpu_budget - 1)
+    if not 1 <= args.workers <= worker_limit:
+        parser.error(f"--workers must be between 1 and {worker_limit} for {cpu_budget} available CPUs "
+                     "(one CPU reserved for coordination when using multiprocessing)")
     manifest_args = (args.manifest, args.remaining_manifest, args.publication_audit)
     if any(manifest_args) and not all(manifest_args):
         parser.error("Use --manifest, --remaining-manifest, and --publication-audit together")
@@ -187,8 +336,8 @@ def main():
         parser.error("The remaining manifest must not replace the original manifest")
     try:
         if args.trace:
-            candidates = candidates_from_trace(args.trace, args.work)
-            print(f"Discovered {len(candidates)} unique exit-zero interrupted task candidates.")
+            candidates = candidates_from_trace(args.trace, args.work, not args.no_progress)
+            print(f"Discovered {len(candidates)} unique exit-zero interrupted task candidates.", flush=True)
         else:
             with args.candidates.open(newline="") as handle:
                 reader = csv.DictReader(handle, delimiter="\t")
@@ -197,23 +346,34 @@ def main():
                 candidates = list(reader)
     except (OSError, ValueError) as error:
         parser.error(f"Cannot read recovery inputs: {error}")
+    candidates = list({(r["chain"], str(Path(r["workdir"]).resolve())): r for r in candidates}.values())
+    print(f"Validation workers: {args.workers}; available CPUs: {cpu_budget}", flush=True)
     fields = ["chain", "native_id", "workdir", "data", "status", "error"]
     counts = Counter()
+    verified = {}
+    progress = Progress("Recovering outputs", len(candidates), not args.no_progress)
     # Refuse to replace an earlier audit. Flush each row so interrupted checks
     # retain useful evidence; campaign inputs/work/cache are never modified.
     with args.audit.open("x", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
         writer.writeheader()
-        for row in candidates:
-            result = recover(row, args.precomputed, args.publish)
+        tasks = [(row, args.precomputed) for row in candidates]
+        for row, result in parallel_results(recover_task, tasks, args.workers, progress):
+            if args.publish and result["status"] == "validated_candidate":
+                result = finish_publication(row, result, args.precomputed, verified)
+            signature = result.pop("_signature", None)
+            if signature is not None and result["status"] in {"published", "already_published_valid"}:
+                verified[row["chain"]] = signature
             writer.writerow(result)
             handle.flush()
             counts[result["status"]] += 1
-    print(json.dumps(dict(counts), indent=2))
-    print(f"Audit: {args.audit.resolve()}")
+    print(json.dumps(dict(counts), indent=2), flush=True)
+    print(f"Audit: {args.audit.resolve()}", flush=True)
     if args.manifest:
         summary = remaining_manifest(args.manifest, args.precomputed,
-                                     args.remaining_manifest, args.publication_audit)
+                                     args.remaining_manifest, args.publication_audit,
+                                     workers=args.workers, show_progress=not args.no_progress,
+                                     verified=verified)
         print(json.dumps(summary, indent=2))
         print(f"Remaining manifest: {args.remaining_manifest.resolve()}")
         if not args.publish:

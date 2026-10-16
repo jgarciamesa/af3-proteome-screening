@@ -1,16 +1,21 @@
 """Recovery must reject stale outputs and preserve existing publications."""
 
 import csv
+import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from recover_cpu_outputs import candidates_from_trace, recover, remaining_manifest
+from recover_cpu_outputs import (Progress, candidates_from_trace, check_publication,
+                                 file_signature, finish_publication, recover, remaining_manifest)
 
 
 class RecoveryTests(unittest.TestCase):
@@ -136,6 +141,99 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("Cannot read recovery inputs", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((self.root / "audit.tsv").exists())
+
+    def test_parallel_cli_publication_and_manifest_match_serial_validation(self):
+        trace, task = self.make_interrupted_trace()
+        manifest = self.root / "pairs.tsv"
+        fields = ["id", "viral_id", "viral_json", "human_id", "human_json"]
+        with manifest.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
+            writer.writeheader()
+            for human in ("human", "missing"):
+                writer.writerow({"id": "pair_" + human, "viral_id": "human",
+                                 "viral_json": str(task / "human.json"), "human_id": human,
+                                 "human_json": str(task / (human + ".json"))})
+        script = Path(__file__).resolve().parents[1] / "scripts/recover_cpu_outputs.py"
+        pending = self.root / "pending.tsv"
+        publication_audit = self.root / "publications.tsv"
+        result = subprocess.run([
+            sys.executable, str(script), "--trace", str(trace), "--work", str(self.root / "work_tree"),
+            "--precomputed", str(self.published), "--audit", str(self.root / "audit.tsv"),
+            "--publish", "--workers", "2", "--manifest", str(manifest),
+            "--remaining-manifest", str(pending), "--publication-audit", str(publication_audit)],
+            capture_output=True, text=True, check=True,
+            env={**os.environ, "SLURM_CPUS_PER_TASK": "3"})
+        self.assertIn("Recovering outputs", result.stderr)
+        self.assertIn("Checking publications", result.stderr)
+        self.assertIn("2/2", result.stderr)
+        self.assertIn("ETA", result.stderr)
+        serial_pending = self.root / "serial_pending.tsv"
+        summary = remaining_manifest(manifest, self.published, serial_pending,
+                                     self.root / "serial_publications.tsv")
+        self.assertEqual(summary["remaining_manifest_rows"], 1)
+        self.assertEqual(pending.read_text(), serial_pending.read_text())
+        with publication_audit.open() as handle:
+            statuses = {r["chain"]: r["status"] for r in csv.DictReader(handle, delimiter="\t")}
+        self.assertEqual(statuses, {"human": "validated_published", "missing": "needs_work"})
+
+    def test_worker_count_cannot_oversubscribe_slurm_allocation(self):
+        script = Path(__file__).resolve().parents[1] / "scripts/recover_cpu_outputs.py"
+        result = subprocess.run([
+            sys.executable, str(script), "--trace", str(self.root / "unused.tsv"),
+            "--audit", str(self.root / "unused_audit.tsv"), "--workers", "2"],
+            capture_output=True, text=True, env={**os.environ, "SLURM_CPUS_PER_TASK": "2"})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("one CPU reserved", result.stderr)
+        self.assertFalse((self.root / "unused_audit.tsv").exists())
+
+    def test_cached_validation_is_reused_only_while_files_are_unchanged(self):
+        recover(self.row, self.published, publish=True)
+        destination = self.published / self.data.name
+        source = self.work / "human.json"
+        signature = file_signature(destination, source)
+        payload = ("human", str(source), self.published, signature)
+        with mock.patch("recover_cpu_outputs.validate_stable", side_effect=AssertionError("unnecessary parse")):
+            self.assertEqual(check_publication(payload)["status"], "validated_published")
+        # Replacing the output invalidates the signature and must revalidate it.
+        destination.unlink()
+        wrong = json.loads(json.dumps(self.output))
+        wrong["modelSeeds"] = [99]
+        destination.write_text(json.dumps(wrong))
+        self.assertEqual(check_publication(payload)["status"], "needs_work")
+
+    def test_changed_input_before_publication_is_rejected(self):
+        result = recover(self.row, self.published)
+        self.original["modelSeeds"] = [99]
+        (self.work / "human.json").write_text(json.dumps(self.original))
+        result = finish_publication(self.row, result, self.published, {})
+        self.assertEqual(result["status"], "unavailable_or_invalid")
+        self.assertFalse(self.published.exists())
+
+    def test_progress_reports_completion(self):
+        output = io.StringIO()
+        with redirect_stderr(output):
+            progress = Progress("Validation", 2)
+            progress.advance()
+            progress.advance()
+        self.assertIn("Validation", output.getvalue())
+        self.assertIn("2/2 (100.0%)", output.getvalue())
+        self.assertIn("ETA", output.getvalue())
+
+    def test_publication_audit_is_retained_if_validation_is_interrupted(self):
+        manifest = self.root / "pairs.tsv"
+        manifest.write_text("id\tviral_id\tviral_json\thuman_id\thuman_json\n"
+                            f"pair\thuman\t{self.work / 'human.json'}\thuman\t{self.work / 'human.json'}\n")
+        def interrupted(*args):
+            yield {"chain": "human", "input": "input.json", "data": "data.json",
+                   "status": "validated_published", "error": ""}
+            raise RuntimeError("interrupted")
+        audit, pending = self.root / "audit.tsv", self.root / "pending.tsv"
+        with mock.patch("recover_cpu_outputs.parallel_results", side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                remaining_manifest(manifest, self.published, pending, audit)
+        with audit.open() as handle:
+            self.assertEqual(len(list(csv.DictReader(handle, delimiter="\t"))), 1)
+        self.assertFalse(pending.exists())
 
 
 if __name__ == "__main__":
