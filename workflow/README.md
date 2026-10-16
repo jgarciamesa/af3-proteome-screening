@@ -360,8 +360,11 @@ Jackhmmer worker flag changes the CPU task command and its cache match: create
 and use the validated remaining-work manifest before restarting with the new
 thread allocation. Completed human monomers are then excluded; the common
 viral monomer may run again because the CPU workflow includes it with every
-manifest. The launcher preserves identical generated inputs'
-timestamps, uses the original work directory, and writes recovery reports
+manifest. When `CPU_MANIFEST` is supplied, the launcher validates the existing
+manifest and its referenced monomer input files and skips input generation;
+the original raw `proteome_data` directory is not needed for this restart.
+Keep the generated monomer JSONs at the paths recorded in the manifest.
+The launcher uses the original work directory and writes recovery reports
 under the distinct prefix. The helper does not resolve selenocysteine
 normalization or empty template results, or assume that a Slurm `COMPLETED`
 state alone establishes a valid published JSON. Preserve the original full

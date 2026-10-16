@@ -70,12 +70,6 @@ nextflow -version
 RUN_SIZE="${RUN_SIZE:-smoke}"
 LIMIT="${LIMIT:-50}"
 
-if [[ -n "${HUMAN_FASTA:-}" ]]; then
-    human_input_args=(--human-fasta "$HUMAN_FASTA")
-else
-    human_input_args=(--human-json-dir "${HUMAN_JSON_DIR:-proteome_data}")
-fi
-
 if [[ "$RUN_SIZE" == "full" ]]; then
     input_dir="workflow/input_jsons/split_full"
     manifest="workflow/manifests/m029_pairs_split_full.tsv"
@@ -92,13 +86,64 @@ else
     limit_args=(--limit "$LIMIT")
 fi
 
-python3 workflow/af3_split/make_inputs.py \
-    --viral-fasta M029.fasta \
-    "${human_input_args[@]}" \
-    --outdir "$input_dir" \
-    --manifest "$manifest" \
-    "${limit_args[@]}" \
-    --seed 11
+if [[ -n "${CPU_MANIFEST:-}" ]]; then
+    manifest="$CPU_MANIFEST"
+    echo "Using existing CPU manifest: $manifest; skipping input generation."
+    manifest_rows=$(python3 - "$manifest" <<'PYMANIFEST'
+import csv
+import os
+from pathlib import Path
+import sys
+
+manifest = Path(sys.argv[1])
+required = {"id", "viral_id", "human_id", "viral_json", "human_json"}
+checked = set()
+count = 0
+try:
+    with manifest.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Missing manifest columns: {', '.join(sorted(missing))}")
+        for line, row in enumerate(reader, start=2):
+            for field in required:
+                if not (row.get(field) or "").strip():
+                    raise ValueError(f"Empty {field} at manifest line {line}")
+            for field in ("viral_json", "human_json"):
+                value = row[field]
+                if value not in checked:
+                    path = Path(value)
+                    if not path.is_file() or not os.access(path, os.R_OK):
+                        raise ValueError(
+                            f"Missing or unreadable monomer input at line {line}: {value}. "
+                            "Restore the original generated input JSONs referenced by this manifest."
+                        )
+                    checked.add(value)
+            count += 1
+except (OSError, ValueError, csv.Error) as error:
+    sys.exit(f"Cannot use CPU manifest {manifest}: {error}")
+print(count)
+PYMANIFEST
+    )
+    if [[ "$manifest_rows" == "0" ]]; then
+        echo "CPU manifest contains no remaining pairs; nothing to submit."
+        exit 0
+    fi
+    echo "Validated $manifest_rows CPU manifest pairs."
+else
+    if [[ -n "${HUMAN_FASTA:-}" ]]; then
+        human_input_args=(--human-fasta "$HUMAN_FASTA")
+    else
+        human_input_args=(--human-json-dir "${HUMAN_JSON_DIR:-proteome_data}")
+    fi
+    python3 workflow/af3_split/make_inputs.py \
+        --viral-fasta M029.fasta \
+        "${human_input_args[@]}" \
+        --outdir "$input_dir" \
+        --manifest "$manifest" \
+        ${limit_args[@]+"${limit_args[@]}"} \
+        --seed 11
+fi
 
 # Hard links avoid duplicate output inodes when persistent work/results share a filesystem.
 # Leave scratch input staging as symlinks: node scratch can be a different filesystem.
@@ -135,7 +180,7 @@ nextflow run workflow/af3_split/main.nf \
     -profile apptainer \
     -c "$cpu_config" \
     -params-file "$params" \
-    --manifest "${CPU_MANIFEST:-$manifest}" \
+    --manifest "$manifest" \
     --cpu_publish_mode "$cpu_publish_mode" \
     -work-dir "$work_dir" \
     -with-report "${cpu_report_prefix}_report.html" \
@@ -145,4 +190,4 @@ nextflow run workflow/af3_split/main.nf \
 
 echo "CPU stage complete."
 echo "Precomputed data: $outdir/precomputed"
-echo "Pair manifest: ${CPU_MANIFEST:-$manifest}"
+echo "Pair manifest: $manifest"
