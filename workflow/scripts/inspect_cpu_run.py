@@ -70,6 +70,7 @@ def main():
     parser.add_argument("--work", default="work_split_cpu_full")
     parser.add_argument("--precomputed", default="results/af3_split_full/precomputed")
     parser.add_argument("--driver-job", default="21799307")
+    parser.add_argument("--nextflow-log", help="Execution log; defaults to the trace's matching report-prefix log or .nextflow.log")
     parser.add_argument("--outdir", type=Path, required=True)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -102,7 +103,13 @@ def main():
     logs = []
     job_ids = {r["native_id"] for r in trace if r.get("native_id", "").isdigit()}
     # The execution log also records jobs which never reached the trace.
-    log_path = root / ".nextflow.log"
+    if args.nextflow_log:
+        log_path = root / args.nextflow_log
+    else:
+        # New launchers write distinct execution logs for independent runs.
+        trace_path = root / args.trace
+        matching = trace_path.with_name(trace_path.name.removesuffix("_trace.txt") + ".log")
+        log_path = matching if matching.is_file() else root / ".nextflow.log"
     if log_path.is_file():
         log = log_path.read_text(errors="replace")
         job_ids.update(re.findall(r"\bjobId:\s*(\d+)", log))

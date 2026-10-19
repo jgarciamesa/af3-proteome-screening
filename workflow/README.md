@@ -441,6 +441,82 @@ Proteome-scale AF3 runs can create many files. To reduce inode pressure:
 The all-in-one smoke/full launchers keep unarchived prediction directories for
 debuggability. The separate GPU launcher uses the more inode-conscious settings.
 
+### Rescue the remaining Phoenix CPU failures
+
+Use `prepare_cpu_rescue.py` to select unresolved chains from a completed trace
+and the collector's saved failed-task logs. It excludes chains with a recorded
+success, rejects unknown final failure types, checks original inputs, and
+writes new manifests without changing originals. For the completed October
+run, the separate identity retry is already running, so exclude those 25:
+
+```bash
+python3 workflow/scripts/prepare_cpu_rescue.py \
+    --manifest workflow/manifests/m029_pairs_split_full.tsv \
+    --trace summaries/phoenix_completed_review/trace.tsv \
+    --failed-task-logs summaries/phoenix_completed_review/failed_task_logs.txt \
+    --exclude-identity --allow-no-templates \
+    --outdir workflow/cpu_rescue
+```
+
+This produces `normal.tsv` with the three empty-template parser failures and
+`highmem.tsv` with 31 OOM chains plus obscurin (32 human chains). Without
+`--exclude-identity`, `normal.tsv` would also include the 25 identity failures;
+do not submit those again if their retry is active. `identity.tsv` and
+`no_templates.tsv` are alternative subsets of `normal.tsv`, not extra work
+to submit alongside it. Choose a fresh output directory for repeated preparation.
+
+`--allow-no-templates` explicitly creates new input JSONs for the three
+parser failures with `templates: []`. Their original sequences are preserved,
+and MSA searches remain enabled. This skips structural-template search and
+changes the scientific inputs for these three chains; it is not a container
+patch or a fabricated template result. AF3 3.0.1 implements this behavior in
+[process_protein_chain](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/src/alphafold3/data/pipeline.py).
+The generated `preparation_audit.tsv` records original input SHA256 hashes,
+retry paths, failure causes, and which inputs disable templates. Preserve it
+for the GPU handoff. Memory/time rescue inputs keep their original JSONs.
+
+Submit the two disjoint groups using the same Phoenix config:
+
+```bash
+RUN_SIZE=full CPU_RESUME=none CPU_RESCUE_RESOURCES=normal \
+CPU_MANIFEST=workflow/cpu_rescue/normal.tsv \
+CPU_REPORT_PREFIX=results/af3_split_full/nextflow_cpu_rescue_templates \
+sbatch workflow/run_cpu_split_on_phoenix.sbatch
+
+RUN_SIZE=full CPU_RESUME=none CPU_RESCUE_RESOURCES=highmem \
+CPU_MANIFEST=workflow/cpu_rescue/highmem.tsv \
+CPU_REPORT_PREFIX=results/af3_split_full/nextflow_cpu_rescue_highmem \
+sbatch workflow/run_cpu_split_on_phoenix.sbatch
+```
+
+`CPU_RESUME=none` starts independent sessions so they do not share the running
+identity retry's cache database. Default resume behavior is unchanged. Each
+group includes the shared M029 chain, which may run again. Both publish into
+the campaign's existing precomputed directory. The successful human chains
+from the full run are absent from these manifests.
+
+`CPU_RESCUE_RESOURCES=highmem` opts into **192 GB / 48 hours**, then one retry
+at **384 GB / 96 hours**, with at most four tasks active in that workflow.
+Both attempts use the Phoenix `highmem` partition with `public` QoS, 16
+physical CPUs, and two Jackhmmer workers per search. The original 24/48/96 GB
+tiers remain the default for ordinary runs. The partition can be overridden
+with `PHOENIX_CPU_HIGHMEM_PARTITION`. ASU documents Phoenix highmem nodes and
+a seven-day maximum in [Partitions and QoS](https://docs.rc.asu.edu/partitions-and-qos/).
+These larger requests are rescue limits, not measured requirements or a
+guarantee of success. The seven-day launcher may need a further targeted
+resume if scheduling delays and task durations exceed its allocation.
+
+All original lengths are retained, including titin. The audit flags pairs
+above 5,120 residues for separate GPU planning; this default compilation bucket
+is not a CPU search cutoff. Finishing CPU preparation does not guarantee that
+very large complexes fit on the Sol GPU allocation.
+
+Execution logs now live beside each report prefix as `<prefix>.log`. The
+inspection tool detects that log from a matching `<prefix>_trace.txt`, or
+accepts `--nextflow-log` explicitly. Use distinct report prefixes for repeated
+submissions. After these runs, validate the complete publication inventory and
+build the GPU manifest only from valid available chains before transfer to Sol.
+
 ## Clean Up A Run
 
 After all workflow jobs have finished, run from the project root:

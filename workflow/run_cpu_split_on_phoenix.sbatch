@@ -171,12 +171,15 @@ if [[ ! -r "$cpu_config" ]]; then
 fi
 mkdir -p "$(dirname "$cpu_report_prefix")"
 resume_args=(-resume)
-if [[ -n "${CPU_RESUME:-}" ]]; then
+if [[ "${CPU_RESUME:-}" == "none" ]]; then
+    resume_args=()
+elif [[ -n "${CPU_RESUME:-}" ]]; then
     resume_args+=("$CPU_RESUME")
 fi
 echo "CPU config: $cpu_config; reports: $cpu_report_prefix; resume: ${CPU_RESUME:-last run}"
+echo "CPU rescue resources: ${CPU_RESCUE_RESOURCES:-normal}"
 
-nextflow run workflow/af3_split/main.nf \
+nextflow -log "${cpu_report_prefix}.log" run workflow/af3_split/main.nf \
     -profile apptainer \
     -c "$cpu_config" \
     -params-file "$params" \
@@ -186,7 +189,7 @@ nextflow run workflow/af3_split/main.nf \
     -with-report "${cpu_report_prefix}_report.html" \
     -with-timeline "${cpu_report_prefix}_timeline.html" \
     -with-trace "${cpu_report_prefix}_trace.txt" \
-    "${resume_args[@]}"
+    ${resume_args[@]+"${resume_args[@]}"}
 
 echo "CPU stage complete."
 echo "Precomputed data: $outdir/precomputed"

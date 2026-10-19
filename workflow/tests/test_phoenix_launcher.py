@@ -49,6 +49,11 @@ nextflow() { printf '%s\\0' "$@" > captured.args; }
         self.assertEqual(args[args.index("-with-trace") + 1], "summaries/recovery run/cpu_trace.txt")
         self.assertEqual(args[-2:], ["-resume", "original-session-id"])
 
+    def test_new_independent_rescue_session_and_separate_log(self):
+        args = self.launch_arguments({'CPU_RESUME': 'none', 'CPU_REPORT_PREFIX': 'results/rescue normal'})
+        self.assertNotIn('-resume', args)
+        self.assertEqual(args[args.index('-log') + 1], 'results/rescue normal.log')
+
     def prepare_inputs(self, root, overrides):
         script = LAUNCHER.read_text()
         fragment = 'RUN_SIZE="${RUN_SIZE:' + script.split('RUN_SIZE="${RUN_SIZE:', 1)[1]
