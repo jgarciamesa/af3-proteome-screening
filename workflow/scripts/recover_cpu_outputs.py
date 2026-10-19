@@ -184,10 +184,30 @@ def publish_exclusive(source, destination):
                 raise
 
 
+def manifest_inputs(path):
+    """Read original chain input locations relative to the launch directory."""
+    inputs = {}
+    with path.open(newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        required = {"viral_id", "human_id", "viral_json", "human_json"}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError("Input manifest requires viral_id, human_id, viral_json, human_json")
+        for row in reader:
+            for kind in ("viral", "human"):
+                chain, value = row[f"{kind}_id"], row[f"{kind}_json"]
+                if not chain or not value:
+                    raise ValueError("Input manifest has an empty chain ID or JSON path")
+                source = str(Path(value).absolute())
+                if chain in inputs and inputs[chain] != source:
+                    raise ValueError(f"Conflicting input paths for chain {chain}")
+                inputs[chain] = source
+    return inputs
+
+
 def recover(row, published_dir, publish=False, validation_failures=False):
     result = {"chain": row["chain"], "native_id": row["native_id"],
               "workdir": row["workdir"], "data": "", "status": "", "error": "",
-              "normalizations": ""}
+              "normalizations": "", "input": ""}
     try:
         chain = row["chain"]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", chain) or chain in {".", ".."}:
@@ -201,6 +221,14 @@ def recover(row, published_dir, publish=False, validation_failures=False):
         elif (work / ".exitcode").read_text().strip() != "0":
             raise ValueError("Task does not have exit code zero on disk")
         source = work / f"{chain}.json"
+        if not source.is_file() and row.get("input"):
+            source = Path(row["input"])
+        result["input"] = str(source)
+        if not source.is_file():
+            raise FileNotFoundError(
+                f"Original input JSON is missing or unreadable: {source}. "
+                "Use --input-manifest with the unchanged original manifest if the staged input is absent."
+            )
         if json.loads(source.read_text()).get("name") != chain:
             raise ValueError("Original input name differs from candidate chain")
         destination = published_dir / f"{chain}_data.json"
@@ -239,7 +267,7 @@ def recover_task(payload):
 
 def finish_publication(row, result, precomputed, verified):
     """Serialize publication so duplicate candidates cannot race each other."""
-    source = Path(row["workdir"]) / f"{row['chain']}.json"
+    source = Path(result["input"])
     destination = precomputed / f"{row['chain']}_data.json"
     try:
         if destination.exists():
@@ -342,6 +370,8 @@ def main():
                         help="Validation processes (default: 1); reserve one allocated CPU for coordination")
     parser.add_argument("--no-progress", action="store_true", help="Disable progress bars and periodic log updates")
     parser.add_argument("--manifest", type=Path, help="Original pair manifest; paths are relative to the campaign launch directory")
+    parser.add_argument("--input-manifest", type=Path,
+                        help="Unchanged original manifest supplying input JSONs when staged task inputs are absent")
     parser.add_argument("--remaining-manifest", type=Path)
     parser.add_argument("--publication-audit", type=Path)
     args = parser.parse_args()
@@ -383,11 +413,18 @@ def main():
                 if not {"chain", "native_id", "workdir"}.issubset(reader.fieldnames or []):
                     raise ValueError("Candidate inventory requires chain, native_id, and workdir columns")
                 candidates = list(reader)
+        input_manifest = args.input_manifest or args.manifest
+        if input_manifest:
+            sources = manifest_inputs(input_manifest)
+            for row in candidates:
+                if row["chain"] not in sources:
+                    raise ValueError(f"Candidate chain {row['chain']} is absent from input manifest")
+                row["input"] = sources[row["chain"]]
     except (OSError, ValueError) as error:
         parser.error(f"Cannot read recovery inputs: {error}")
     candidates = list({(r["chain"], str(Path(r["workdir"]).resolve())): r for r in candidates}.values())
     print(f"Validation workers: {args.workers}; available CPUs: {cpu_budget}", flush=True)
-    fields = ["chain", "native_id", "workdir", "data", "status", "error", "normalizations"]
+    fields = ["chain", "native_id", "workdir", "input", "data", "status", "error", "normalizations"]
     counts = Counter()
     valid_chains = set()
     verified = {}

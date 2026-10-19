@@ -142,6 +142,62 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(row['normalizations'], '3:U>X')
         self.assertEqual(row['status'], 'published')
 
+    def test_cli_manifest_fallback_recovers_with_dangling_staged_input(self):
+        self.validation_failed_task()
+        original = self.root / 'original input.json'
+        shutil.copy2(self.work / 'human.json', original)
+        task = self.root / 'work_tree' / 'ab' / '123456abcdef'
+        task.parent.mkdir(parents=True)
+        shutil.copytree(self.work, task)
+        (task / 'human.json').unlink()
+        (task / 'human.json').symlink_to(self.root / 'missing.json')
+        trace = self.root / 'failed.tsv'
+        trace.write_text('name\thash\tnative_id\tstatus\texit\n'
+                         'AF3_DATA_PIPELINE (human)\tab/123456\t123\tFAILED\t1\n')
+        manifest = self.root / 'original.tsv'
+        manifest.write_text('viral_id\thuman_id\tviral_json\thuman_json\n'
+                            'human\thuman\toriginal input.json\toriginal input.json\n')
+        script = Path(__file__).resolve().parents[1] / 'scripts/recover_cpu_outputs.py'
+        audit = self.root / 'fallback.tsv'
+        result = subprocess.run([sys.executable, str(script), '--trace', str(trace),
+                                 '--work', str(self.root / 'work_tree'), '--validation-failures',
+                                 '--input-manifest', str(manifest), '--precomputed', str(self.published),
+                                 '--audit', str(audit), '--publish'], cwd=self.root,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with audit.open() as handle:
+            row = next(csv.DictReader(handle, delimiter='\t'))
+        self.assertEqual(row['status'], 'published')
+        self.assertEqual(Path(row['input']).resolve(), original.resolve())
+        self.assertEqual(row['normalizations'], '3:U>X')
+        self.assertTrue((task / 'human.json').is_symlink())
+        self.assertFalse((task / 'human.json').exists())
+
+    def test_manifest_fallback_does_not_replace_present_staged_input(self):
+        wrong = self.root / 'wrong.json'
+        wrong.write_text('{}')
+        row = {**self.row, 'input': str(wrong)}
+        self.assertEqual(recover(row, self.published)['status'], 'validated_candidate')
+        self.original['modelSeeds'] = [99]
+        (self.work / 'human.json').write_text(json.dumps(self.original))
+        # An available but mismatched staged input must still fail validation.
+        row['input'] = str(self.root / 'missing.json')
+        self.assertEqual(recover(row, self.published)['status'], 'unavailable_or_invalid')
+
+    def test_manifest_fallback_keeps_identity_and_output_checks(self):
+        nested = self.validation_failed_task()
+        staged = self.work / 'human.json'
+        original = self.root / 'original.json'
+        staged.rename(original)
+        row = {**self.row, 'input': str(original)}
+        nested.unlink()
+        result = recover(row, self.published, validation_failures=True)
+        self.assertIn('node scratch', result['error'])
+        self.original['name'] = 'other'
+        original.write_text(json.dumps(self.original))
+        result = recover(row, self.published, validation_failures=True)
+        self.assertIn('Original input name differs', result['error'])
+
     def test_remaining_manifest_requires_valid_outputs_for_both_chains(self):
         recover(self.row, self.published, publish=True)
         manifest = self.root / "pairs.tsv"

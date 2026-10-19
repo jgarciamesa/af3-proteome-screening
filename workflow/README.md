@@ -357,6 +357,7 @@ python3 workflow/scripts/recover_cpu_outputs.py \
     --trace summaries/phoenix_completed_review/trace.tsv \
     --work work_split_cpu_full \
     --validation-failures \
+    --input-manifest workflow/manifests/m029_pairs_split_full.tsv \
     --publish \
     --audit summaries/phoenix_identity_recovery.tsv
 ```
@@ -369,6 +370,13 @@ completed the named input before our identity-validator error. It checks both
 `work/xx/hash/CHAIN_data.json` and `work/xx/hash/CHAIN/CHAIN_data.json`, fully
 validates any candidate, and never overwrites existing publications. Its audit
 records one-based normalized positions, for example `42:U>X;87:U>X`.
+If a staged task input is absent or a dangling symlink, `--input-manifest`
+supplies the original input JSON location from the unchanged manifest. Paths
+are relative to the campaign launch directory; the audit records the actual
+input used. An available staged input takes precedence and must pass all
+checks. This does not recreate missing originals or repair task symlinks.
+The existing `--manifest` option also supplies these locations when generating
+a remaining-work manifest and publication audit.
 Multiple attempts can represent one chain; the final unique-chain count shows
 how many distinct chains have a valid output. This mode returns nonzero if
 any discovered chain has no valid candidate, even after checking its retries.
