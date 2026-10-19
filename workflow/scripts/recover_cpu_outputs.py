@@ -2,7 +2,9 @@
 """Validate interrupted CPU outputs; optionally publish them without overwriting.
 
 Use a saved Nextflow --trace to discover exit-zero interrupted tasks, or pass
-an existing --candidates inventory. The default only writes an audit TSV.
+an existing --candidates inventory. --validation-failures instead targets exit-1
+tasks with log evidence that AF3 completed before our identity validator failed.
+The default only writes an audit TSV.
 --publish explicitly enables publication of valid outputs.
 This does not edit Nextflow's cache or mark tasks as successful in its database.
 """
@@ -101,19 +103,29 @@ def file_signature(data, source):
     return tuple(signature)
 
 
-def validate_stable(data, source):
+def validate_stable(data, source, normalization_audit=None):
     before = file_signature(data, source)
-    validate(data, source)
+    validate(data, source, normalization_audit=normalization_audit)
     if before != file_signature(data, source):
         raise ValueError(f"Files changed during validation: {data}")
     return before
 
 
-def candidates_from_trace(trace, work, show_progress=False):
+def validation_failure_evidence(directory, chain):
+    """Require AF3 completion followed by our exact old identity-check error."""
+    if (directory / ".exitcode").read_text().strip() != "1":
+        return False
+    text = (directory / ".command.log").read_text(errors="replace")
+    completed = f"Done processing fold input {chain}."
+    failed = f"ValueError: {chain}/{chain}_data.json: protein identity differs from input"
+    return completed in text and failed in text and text.rfind(failed) > text.rfind(completed)
+
+
+def candidates_from_trace(trace, work, show_progress=False, validation_failures=False):
     """Discover unique interrupted task directories without a local inventory.
 
-    An exit-zero file only identifies a candidate. recover() still validates the
-    actual JSON against its original input before any publication takes place.
+    Eligibility (exit zero, or narrowly identified validator failure) only makes
+    a candidate. recover() validates the JSON against its original input.
     """
     work = work.resolve()
     if not work.is_dir():
@@ -141,7 +153,11 @@ def candidates_from_trace(trace, work, show_progress=False):
             continue
         directory = matches[0]
         try:
-            if (directory / ".exitcode").read_text().strip() != "0":
+            if validation_failures:
+                if (row["status"] != "FAILED" or row["exit"] != "1"
+                        or not validation_failure_evidence(directory, match[1])):
+                    continue
+            elif (directory / ".exitcode").read_text().strip() != "0":
                 continue
         except OSError:
             continue
@@ -168,9 +184,10 @@ def publish_exclusive(source, destination):
                 raise
 
 
-def recover(row, published_dir, publish=False):
+def recover(row, published_dir, publish=False, validation_failures=False):
     result = {"chain": row["chain"], "native_id": row["native_id"],
-              "workdir": row["workdir"], "data": "", "status": "", "error": ""}
+              "workdir": row["workdir"], "data": "", "status": "", "error": "",
+              "normalizations": ""}
     try:
         chain = row["chain"]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", chain) or chain in {".", ".."}:
@@ -178,7 +195,10 @@ def recover(row, published_dir, publish=False):
         work = Path(row["workdir"])
         if not work.is_absolute():
             raise ValueError("Expected an absolute Phoenix work directory")
-        if (work / ".exitcode").read_text().strip() != "0":
+        if validation_failures:
+            if not validation_failure_evidence(work, chain):
+                raise ValueError("Task lacks evidence of completed AF3 followed by identity-validator failure")
+        elif (work / ".exitcode").read_text().strip() != "0":
             raise ValueError("Task does not have exit code zero on disk")
         source = work / f"{chain}.json"
         if json.loads(source.read_text()).get("name") != chain:
@@ -186,26 +206,35 @@ def recover(row, published_dir, publish=False):
         destination = published_dir / f"{chain}_data.json"
         legacy = published_dir / chain / f"{chain}_data.json"
         existing = next((p for p in (destination, legacy) if p.exists()), None)
+        normalizations = []
         if existing is not None:
-            signature = validate_stable(existing, source)
+            signature = validate_stable(existing, source, normalizations)
             result.update(data=str(existing), status="already_published_valid", _signature=signature)
         else:
             data = work / f"{chain}_data.json"
-            signature = validate_stable(data, source)
+            if validation_failures and not data.is_file():
+                data = work / chain / f"{chain}_data.json"
+            if validation_failures and not data.is_file():
+                raise FileNotFoundError(
+                    f"Completed JSON is absent from persistent work: {work}. "
+                    "It may have remained in node scratch; changing validation cannot recover a deleted file."
+                )
+            signature = validate_stable(data, source, normalizations)
             result.update(data=str(data), status="validated_candidate", _signature=signature)
             if publish:
                 published_dir.mkdir(parents=True, exist_ok=True)
                 publish_exclusive(data, destination)
                 result.update(data=str(destination), status="published",
                               _signature=file_signature(destination, source))
+        result["normalizations"] = ";".join(normalizations)
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         result.update(status="unavailable_or_invalid", error=str(error))
     return result
 
 
 def recover_task(payload):
-    row, published_dir = payload
-    return row, recover(row, published_dir, publish=False)
+    row, published_dir, validation_failures = payload
+    return row, recover(row, published_dir, publish=False, validation_failures=validation_failures)
 
 
 def finish_publication(row, result, precomputed, verified):
@@ -214,9 +243,11 @@ def finish_publication(row, result, precomputed, verified):
     destination = precomputed / f"{row['chain']}_data.json"
     try:
         if destination.exists():
-            signature = file_signature(destination, source)
-            if verified.get(row["chain"]) != signature:
-                signature = validate_stable(destination, source)
+            # Audit the file actually kept, which may differ from this attempt's
+            # candidate. Normalized outputs must not be rewritten to the source.
+            normalizations = []
+            signature = validate_stable(destination, source, normalizations)
+            result["normalizations"] = ";".join(normalizations)
             result.update(data=str(destination), status="already_published_valid", _signature=signature)
         else:
             data = Path(result["data"])
@@ -305,6 +336,8 @@ def main():
                         default=Path("results/af3_split_full/precomputed"))
     parser.add_argument("--audit", required=True, type=Path)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--validation-failures", action="store_true",
+                        help="Recover exit-1 tasks with logs proving AF3 finished before our identity check failed")
     parser.add_argument("--workers", type=int, default=1,
                         help="Validation processes (default: 1); reserve one allocated CPU for coordination")
     parser.add_argument("--no-progress", action="store_true", help="Disable progress bars and periodic log updates")
@@ -336,8 +369,14 @@ def main():
         parser.error("The remaining manifest must not replace the original manifest")
     try:
         if args.trace:
-            candidates = candidates_from_trace(args.trace, args.work, not args.no_progress)
-            print(f"Discovered {len(candidates)} unique exit-zero interrupted task candidates.", flush=True)
+            candidates = candidates_from_trace(args.trace, args.work, not args.no_progress,
+                                               validation_failures=args.validation_failures)
+            kind = "identity-validation-failed" if args.validation_failures else "exit-zero interrupted"
+            print(f"Discovered {len(candidates)} unique {kind} task candidates "
+                  f"across {len({r['chain'] for r in candidates})} chains.", flush=True)
+            if args.validation_failures and not candidates:
+                raise ValueError("No identity-validation-failed tasks found; check the trace, work directory, "
+                                 "and retained .command.log/.exitcode files")
         else:
             with args.candidates.open(newline="") as handle:
                 reader = csv.DictReader(handle, delimiter="\t")
@@ -348,8 +387,9 @@ def main():
         parser.error(f"Cannot read recovery inputs: {error}")
     candidates = list({(r["chain"], str(Path(r["workdir"]).resolve())): r for r in candidates}.values())
     print(f"Validation workers: {args.workers}; available CPUs: {cpu_budget}", flush=True)
-    fields = ["chain", "native_id", "workdir", "data", "status", "error"]
+    fields = ["chain", "native_id", "workdir", "data", "status", "error", "normalizations"]
     counts = Counter()
+    valid_chains = set()
     verified = {}
     progress = Progress("Recovering outputs", len(candidates), not args.no_progress)
     # Refuse to replace an earlier audit. Flush each row so interrupted checks
@@ -357,7 +397,7 @@ def main():
     with args.audit.open("x", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, delimiter="\t")
         writer.writeheader()
-        tasks = [(row, args.precomputed) for row in candidates]
+        tasks = [(row, args.precomputed, args.validation_failures) for row in candidates]
         for row, result in parallel_results(recover_task, tasks, args.workers, progress):
             if args.publish and result["status"] == "validated_candidate":
                 result = finish_publication(row, result, args.precomputed, verified)
@@ -367,7 +407,11 @@ def main():
             writer.writerow(result)
             handle.flush()
             counts[result["status"]] += 1
+            if result["status"] in {"published", "already_published_valid", "validated_candidate"}:
+                valid_chains.add(result["chain"])
     print(json.dumps(dict(counts), indent=2), flush=True)
+    print(f"Unique chains with valid outputs: {len(valid_chains)} "
+          f"of {len({r['chain'] for r in candidates})} candidate chains.", flush=True)
     print(f"Audit: {args.audit.resolve()}", flush=True)
     if args.manifest:
         summary = remaining_manifest(args.manifest, args.precomputed,
@@ -378,7 +422,9 @@ def main():
         print(f"Remaining manifest: {args.remaining_manifest.resolve()}")
         if not args.publish:
             print("Dry run: remaining manifest reflects existing publications; candidates were not published.")
-    if counts["unavailable_or_invalid"]:
+    if counts["unavailable_or_invalid"] and (
+        not args.validation_failures or len(valid_chains) < len({r["chain"] for r in candidates})
+    ):
         raise SystemExit(1)
 
 

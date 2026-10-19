@@ -81,6 +81,51 @@ class CPUStorageTests(unittest.TestCase):
     def test_validation_accepts_empty_msa_and_templates(self):
         validate_precomputed.validate(self.data, self.input)
 
+    def test_selenocysteine_normalization_is_positional_and_directional(self):
+        original = json.loads(self.input.read_text())
+        original['sequences'][0]['protein']['sequence'] = 'AUUXX'
+        self.input.write_text(json.dumps(original))
+        self.record['sequences'][0]['protein']['sequence'] = 'AXXXX'
+        self.data.write_text(json.dumps(self.record))
+        before = self.data.read_bytes()
+        changes = []
+        validate_precomputed.validate(self.data, self.input, normalization_audit=changes)
+        self.assertEqual(changes, ['2:U>X', '3:U>X'])
+        self.assertEqual(self.data.read_bytes(), before)
+        # X is not a wildcard; ordinary substitutions and reversing X->U fail.
+        for observed in ('AXAXX', 'AXXUX', 'AXXX', 'AXXXXX', 'AUUAA'):
+            with self.subTest(observed=observed):
+                self.record['sequences'][0]['protein']['sequence'] = observed
+                self.data.write_text(json.dumps(self.record))
+                with self.assertRaises(ValueError):
+                    validate_precomputed.validate(self.data, self.input)
+
+    def test_normalization_does_not_relax_other_identity_or_output_checks(self):
+        original = json.loads(self.input.read_text())
+        original['sequences'][0]['protein']['sequence'] = 'ACUEF'
+        self.input.write_text(json.dumps(original))
+        base = copy.deepcopy(self.record)
+        base['sequences'][0]['protein']['sequence'] = 'ACXEF'
+        for change in ('id', 'seed', 'name', 'modifications', 'msa', 'templates'):
+            with self.subTest(change=change):
+                record = copy.deepcopy(base)
+                protein = record['sequences'][0]['protein']
+                if change == 'id':
+                    protein['id'] = 'B'
+                elif change == 'seed':
+                    record['modelSeeds'] = [99]
+                elif change == 'name':
+                    record['name'] = 'other'
+                elif change == 'modifications':
+                    protein['modifications'] = [{'ptmType': 'SEC', 'ptmPosition': 3}]
+                else:
+                    del protein[{'msa': 'unpairedMsa', 'templates': 'templates'}[change]]
+                self.data.write_text(json.dumps(record))
+                changes = []
+                with self.assertRaises(ValueError):
+                    validate_precomputed.validate(self.data, self.input, normalization_audit=changes)
+                self.assertEqual(changes, [])
+
     def test_validation_rejects_stale_incomplete_and_corrupt_outputs(self):
         for change in ("sequence", "name", "seed", "msa", "templates"):
             with self.subTest(change=change):

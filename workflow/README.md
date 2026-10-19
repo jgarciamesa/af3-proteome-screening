@@ -342,6 +342,47 @@ Publication does not modify the Nextflow database; the remaining-work manifest
 prevents recomputation of recovered human monomers. If its row count is zero,
 the CPU campaign has no remaining work to submit.
 
+To recover outputs rejected only by the old exact-sequence identity check, use
+the explicit `--validation-failures` mode. The validator permits positional
+`U` to `X` changes, matching the selenocysteine normalization in AlphaFold3
+3.0.1's [ProteinChain implementation](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/src/alphafold3/common/folding_input.py)
+and [CPU pipeline](https://github.com/google-deepmind/alphafold3/blob/v3.0.1/src/alphafold3/data/pipeline.py).
+`X` is not a wildcard: other substitutions, length changes, chain ID changes,
+modification changes, and missing MSA/template fields still fail. No JSON is
+rewritten; retained outputs keep AlphaFold's `X` representation rather than
+restoring the original `U`.
+
+```bash
+python3 workflow/scripts/recover_cpu_outputs.py \
+    --trace summaries/phoenix_completed_review/trace.tsv \
+    --work work_split_cpu_full \
+    --validation-failures \
+    --publish \
+    --audit summaries/phoenix_identity_recovery.tsv
+```
+
+Use the actual path to the copied trace (for example,
+`phoenix_completed_review/trace.tsv` if that directory is at the project root).
+Omit `--publish` for a dry run and use a fresh audit filename for each run.
+This mode requires exit code 1 and a retained `.command.log` showing that AF3
+completed the named input before our identity-validator error. It checks both
+`work/xx/hash/CHAIN_data.json` and `work/xx/hash/CHAIN/CHAIN_data.json`, fully
+validates any candidate, and never overwrites existing publications. Its audit
+records one-based normalized positions, for example `42:U>X;87:U>X`.
+Multiple attempts can represent one chain; the final unique-chain count shows
+how many distinct chains have a valid output. This mode returns nonzero if
+any discovered chain has no valid candidate, even after checking its retries.
+
+Because Phoenix uses `scratch = true`, a validation-failed task may have left
+its JSON only in node scratch. Recovery reports this as unavailable if no
+persistent JSON survived. Keep the task directories and logs; do not rerun
+the full manifest to investigate these 25 chains. The collector inventories
+files but does not copy output JSONs. Recovery does not rerun searches, change
+`.exitcode`, or edit the Nextflow cache. After recovery, the existing optional
+`--manifest`, `--remaining-manifest`, and `--publication-audit` arguments can
+validate publications and build a fresh remaining-work manifest. A changed
+validator changes the task cache key, so use that manifest for any later run.
+
 Inspect `nextflow log` to identify the original session, then use its name or
 UUID in `CPU_RESUME`. The Phoenix launcher always uses the single CPU config
 and accepts these optional manifest, report, and resume overrides:

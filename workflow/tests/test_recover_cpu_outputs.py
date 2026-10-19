@@ -66,6 +66,82 @@ class RecoveryTests(unittest.TestCase):
         self.data.unlink()
         self.assertEqual(recover(self.row, self.published)["status"], "unavailable_or_invalid")
 
+    def validation_failed_task(self):
+        self.original['sequences'][0]['protein']['sequence'] = 'ACUEF'
+        (self.work / 'human.json').write_text(json.dumps(self.original))
+        self.output['sequences'][0]['protein']['sequence'] = 'ACXEF'
+        self.data.write_text(json.dumps(self.output))
+        nested = self.work / 'human' / 'human_data.json'
+        nested.parent.mkdir()
+        self.data.rename(nested)
+        (self.work / '.exitcode').write_text('1\n')
+        (self.work / '.command.log').write_text(
+            'Done processing fold input human.\n'
+            'ValueError: human/human_data.json: protein identity differs from input\n')
+        return nested
+
+    def test_validation_failed_nested_output_can_be_kept_without_rerunning(self):
+        nested = self.validation_failed_task()
+        before = nested.read_bytes()
+        self.assertEqual(recover(self.row, self.published)['status'], 'unavailable_or_invalid')
+        result = recover(self.row, self.published, validation_failures=True)
+        self.assertEqual(result['status'], 'validated_candidate')
+        self.assertEqual(result['normalizations'], '3:U>X')
+        self.assertFalse(self.published.exists())
+        result = recover(self.row, self.published, publish=True, validation_failures=True)
+        self.assertEqual(result['status'], 'published')
+        self.assertEqual((self.published / 'human_data.json').read_bytes(), before)
+        self.assertEqual((self.work / '.exitcode').read_text(), '1\n')
+        # Rerunning recovery must not overwrite the existing publication.
+        result = recover(self.row, self.published, publish=True, validation_failures=True)
+        self.assertEqual(result['status'], 'already_published_valid')
+
+    def test_failed_output_requires_specific_completion_and_validator_evidence(self):
+        self.validation_failed_task()
+        for text in ('RuntimeError: Jackhmmer failed\n',
+                     'Done processing fold input human.\nStopIteration\n',
+                     'ValueError: human/human_data.json: protein identity differs from input\n',
+                     'ValueError: human/human_data.json: protein identity differs from input\n'
+                     'Done processing fold input human.\n'):
+            with self.subTest(text=text):
+                (self.work / '.command.log').write_text(text)
+                result = recover(self.row, self.published, publish=True, validation_failures=True)
+                self.assertEqual(result['status'], 'unavailable_or_invalid')
+                self.assertFalse(self.published.exists())
+
+    def test_normalized_candidate_still_rejects_other_mutations_and_missing_outputs(self):
+        nested = self.validation_failed_task()
+        self.output['sequences'][0]['protein']['sequence'] = 'AAXEF'
+        nested.write_text(json.dumps(self.output))
+        result = recover(self.row, self.published, publish=True, validation_failures=True)
+        self.assertEqual(result['status'], 'unavailable_or_invalid')
+        self.assertFalse(self.published.exists())
+        nested.unlink()
+        result = recover(self.row, self.published, validation_failures=True)
+        self.assertIn('node scratch', result['error'])
+
+    def test_cli_validation_failure_discovery_audit_and_publication(self):
+        self.validation_failed_task()
+        task = self.root / 'work_tree' / 'ab' / '123456abcdef'
+        task.parent.mkdir(parents=True)
+        shutil.copytree(self.work, task)
+        trace = self.root / 'failed.tsv'
+        trace.write_text('name\thash\tnative_id\tstatus\texit\n'
+                         'AF3_DATA_PIPELINE (human)\tab/123456\t123\tFAILED\t1\n')
+        self.assertEqual(candidates_from_trace(trace, self.root / 'work_tree'), [])
+        self.assertEqual(len(candidates_from_trace(trace, self.root / 'work_tree', validation_failures=True)), 1)
+        script = Path(__file__).resolve().parents[1] / 'scripts/recover_cpu_outputs.py'
+        audit = self.root / 'normalization.tsv'
+        result = subprocess.run([sys.executable, str(script), '--trace', str(trace),
+                                 '--work', str(self.root / 'work_tree'), '--validation-failures',
+                                 '--precomputed', str(self.published), '--audit', str(audit), '--publish'],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with audit.open() as handle:
+            row = next(csv.DictReader(handle, delimiter='\t'))
+        self.assertEqual(row['normalizations'], '3:U>X')
+        self.assertEqual(row['status'], 'published')
+
     def test_remaining_manifest_requires_valid_outputs_for_both_chains(self):
         recover(self.row, self.published, publish=True)
         manifest = self.root / "pairs.tsv"
